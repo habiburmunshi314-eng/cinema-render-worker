@@ -1,0 +1,189 @@
+name: Cinema Unlimited Parallel Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      case_topic:
+        description: 'Topic or Paste List (or AUTO)'
+        required: false
+        default: 'AUTO'
+      format_type:
+        description: '1 = 5-Level Iceberg, 2 = Chronological Documentary'
+        required: true
+        default: '1'
+      duration_mode:
+        description: '1 = Medium Explain, 2 = Deep Explain, 3 = Extreme Explain, 5 = 1m Test'
+        required: true
+        default: '1'
+      resume_tag:
+        description: 'Optional tmp-matrix-XXXX tag for Zero-API Self-Heal Resume'
+        required: false
+        default: ''
+
+jobs:
+  prep_master:
+    if: github.actor == 'habiburmunshi314-eng'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      bus_tag: ${{ steps.bus.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-cf-pip-v102
+      - name: Prep Script & Voices (Self-Healing + Quiet Log)
+        id: bus
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          RTAG="${{ inputs.resume_tag }}"
+          if [ -n "$RTAG" ] && gh release download "$RTAG" -R "$PVT" -p "prep_bundle.tar" --clobber 2>/dev/null; then
+            rm -f prep_bundle.tar
+            echo "tag=$RTAG" >> "$GITHUB_OUTPUT"
+            echo "♻️ Reusing existing prep_bundle on $RTAG (0 API calls used)!"
+            exit 0
+          fi
+          BTAG="tmp-matrix-${{ github.run_id }}"
+          echo "tag=$BTAG" >> "$GITHUB_OUTPUT"
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          mkdir -p matrix_bundle
+          OK=0
+          for ATT in 1 2; do
+            if python3 -u matrix_v85.py --mode prep --topic "${{ inputs.case_topic }}" --fmt "${{ inputs.format_type }}" --dur "${{ inputs.duration_mode }}" --bundle-dir matrix_bundle > matrix_bundle/private_prep.log 2>&1; then
+              OK=1; break
+            fi
+            sleep 8
+          done
+          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_)[A-Za-z0-9_.-]+/***REDACTED***/g' matrix_bundle/private_prep.log || true
+          [ "$OK" = "1" ] || { tail -n 25 matrix_bundle/private_prep.log; exit 1; }
+          for t in $(gh release list -R "$PVT" --limit 20 --json tagName --jq '.[].tagName' | grep '^tmp-matrix-' || true); do
+            gh release delete "$t" -R "$PVT" --yes --cleanup-tag || true
+          done
+          tar -cf prep_bundle.tar matrix_bundle
+          gh release create "$BTAG" prep_bundle.tar -R "$PVT" --prerelease --title "Private Bus $BTAG" --notes "Encrypted private shard bus"
+          rm -rf matrix_bundle prep_bundle.tar
+
+  render_shard:
+    if: github.actor == 'habiburmunshi314-eng'
+    needs: prep_master
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-cf-pip-v102
+      - name: Render Parallel Shard ${{ matrix.shard }}/4
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          BTAG="${{ needs.prep_master.outputs.bus_tag }}"
+          if [ -n "${{ inputs.resume_tag }}" ] && gh release download "$BTAG" -R "$PVT" -p "shard_${{ matrix.shard }}.tar" --clobber 2>/dev/null; then
+            rm -f "shard_${{ matrix.shard }}.tar"
+            echo "♻️ Shard ${{ matrix.shard }} already intact on $BTAG — skipping!"
+            exit 0
+          fi
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          python3 -c "from engine_v72.stage1_cinema import warmup_stage1_models; warmup_stage1_models()" >/dev/null 2>&1 || true
+          gh release download "$BTAG" -R "$PVT" -p "prep_bundle.tar" --clobber
+          tar -xf prep_bundle.tar && rm -f prep_bundle.tar
+          OK=0
+          for ATT in 1 2; do
+            if python3 -u matrix_v85.py --mode shard --bundle-dir matrix_bundle --shard-dir "shard_out_${{ matrix.shard }}" --shard-idx "${{ matrix.shard }}" --shard-count 4 > shard.log 2>&1; then
+              OK=1; break
+            fi
+            sleep 6
+          done
+          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_)[A-Za-z0-9_.-]+/***REDACTED***/g' shard.log || true
+          [ "$OK" = "1" ] || { tail -n 25 shard.log; exit 1; }
+          tar -cf "shard_${{ matrix.shard }}.tar" "shard_out_${{ matrix.shard }}"
+          for r in 1 2 3 4; do gh release upload "$BTAG" "shard_${{ matrix.shard }}.tar" -R "$PVT" --clobber && break; sleep 4; done
+          rm -rf matrix_bundle "shard_out_${{ matrix.shard }}" "shard_${{ matrix.shard }}.tar" shard.log
+
+  merge_release:
+    if: github.actor == 'habiburmunshi314-eng'
+    needs: [prep_master, render_shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-cf-pip-v102
+      - name: Low-RAM Merge + 5 Shorts + Private Release & Telegram Delivery
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          BTAG="${{ needs.prep_master.outputs.bus_tag }}"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+          if [ ! -f /extra_swap_10g ]; then
+            sudo fallocate -l 10G /extra_swap_10g && sudo chmod 600 /extra_swap_10g && sudo mkswap /extra_swap_10g && sudo swapon /extra_swap_10g || true
+          fi
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair
+          mkdir -p all_shards
+          gh release download "$BTAG" -R "$PVT" -p "prep_bundle.tar" -p "shard_*.tar" --clobber
+          tar -xf prep_bundle.tar && rm -f prep_bundle.tar
+          for tf in shard_*.tar; do tar -xf "$tf" -C all_shards && rm -f "$tf"; done
+          python3 -u matrix_v85.py --mode merge --bundle-dir matrix_bundle --shards-root all_shards --shard-count 4 --out-dir output_v72 > merge.log 2>&1 || { tail -n 25 merge.log; exit 1; }
+          ZNAME="Detective_V72_Render_${{ github.run_id }}.zip"
+          python3 -c "import os,glob,zipfile; z=zipfile.ZipFile('$ZNAME','w',zipfile.ZIP_STORED); [z.write(p,os.path.basename(p)) for p in sorted(glob.glob('output_v72/*')) if os.path.isfile(p)]; z.close()"
+          gh release create "render-${{ github.run_id }}" "$ZNAME" -R "$PVT" --title "Matrix Render #${{ github.run_id }}" --notes "V10.2 Unlimited Worker Render + 5 Viral Loop-Shorts"
+          if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
+            for sf in output_v72/*_SEO_PACK.txt output_v72/*_5_SHORTS_PACK.txt output_v72/*_thumbnail.jpg output_v72/*_Short_*.mp4; do
+              [ -f "$sf" ] && [ $(stat -c%s "$sf") -lt 49000000 ] && curl -sS -F "chat_id=$TG_CHAT_ID" -F "document=@$sf" "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" >/dev/null || true
+            done
+          fi
+          gh release delete "$BTAG" -R "$PVT" --yes --cleanup-tag || true
+          for t in $(gh release list -R "$PVT" --limit 25 --json tagName --jq '.[].tagName' | grep '^render-' | tail -n +5 || true); do gh release delete "$t" -R "$PVT" --yes --cleanup-tag || true; done
+          git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
+          git add engine_v72/used_history.json engine_v72/channel_brain_ledger.json engine_v72/retention_playbook.json 2>/dev/null || true
+          git diff --cached --quiet || (git commit -m "Sync V10.2 Brain" && git pull --rebase --autostash -X ours origin main && git push origin main) || true
+          rm -rf output_v72 all_shards matrix_bundle "$ZNAME" merge.log

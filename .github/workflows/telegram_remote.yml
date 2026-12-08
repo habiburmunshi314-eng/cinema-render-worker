@@ -1,0 +1,45 @@
+name: Telegram Phone-Off Remote Dispatcher
+
+on:
+  schedule:
+    - cron: '*/20 * * * *'
+  workflow_dispatch:
+
+jobs:
+  check_telegram_inbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Poll Authorized Telegram Channel Commands (3s Zero-Code Check)
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GH_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          python3 - << 'PYTG'
+          import json, os, urllib.parse, urllib.request
+          tok, cid, pat = os.getenv("TG_BOT_TOKEN",""), os.getenv("TG_CHAT_ID",""), os.getenv("GH_PAT","")
+          if not (tok and cid and pat): raise SystemExit(0)
+          res = json.loads(urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/getUpdates?timeout=2", timeout=10).read().decode())
+          ups = res.get("result") or []
+          if not ups: raise SystemExit(0)
+          max_u = max(int(u["update_id"]) for u in ups)
+          cmd_job = None
+          for u in ups:
+              m = u.get("channel_post") or u.get("message") or {}
+              if str((m.get("chat") or {}).get("id","")) != str(cid): continue
+              tx = str(m.get("text") or "").strip()
+              for pfx, fmt, dur in (("/iceberg","1","1"), ("/deep","1","2"), ("/extreme","1","3"), ("/doc","2","2"), ("/test","1","5")):
+                  if tx.lower().startswith(pfx):
+                      tp = tx[len(pfx):].strip() or "AUTO"
+                      cmd_job = (tp, fmt, dur, pfx)
+          urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/getUpdates?offset={max_u+1}", timeout=10).read()
+          if cmd_job:
+              tp, fmt, dur, pfx = cmd_job
+              body = json.dumps({"ref":"main","inputs":{"case_topic":tp,"format_type":fmt,"duration_mode":dur}}).encode()
+              rq = urllib.request.Request("https://api.github.com/repos/habiburmunshi314-eng/cinema-render-worker/actions/workflows/render_worker.yml/dispatches",
+                                          data=body, headers={"Authorization":f"Bearer {pat}","Accept":"application/vnd.github+json","Content-Type":"application/json"}, method="POST")
+              urllib.request.urlopen(rq, timeout=15)
+              msg = urllib.parse.quote(f"🚀 Free Worker Started via {pfx}!\nTopic: {tp[:60]}\n(Phone off rakh sakte ho — render yahin aayega!)")
+              urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage?chat_id={cid}&text={msg}", timeout=10)
+          PYTG
