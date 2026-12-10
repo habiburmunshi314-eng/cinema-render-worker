@@ -32,7 +32,7 @@ jobs:
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
           token: ${{ secrets.PRIVATE_REPO_PAT }}
-          fetch-depth: 0
+          fetch-depth: 1
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -40,7 +40,7 @@ jobs:
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-cf-pip-v102
-      - name: Prep Script & Voices (Self-Healing + Quiet Log)
+      - name: Prep Script & Voices (HTTP-500 Immune + Git-Branch Failover Bus)
         id: bus
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
@@ -51,6 +51,7 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
+          set -e
           PVT="habiburmunshi314-eng/content-factory-cloud"
           RTAG="${{ inputs.resume_tag }}"
           if [ -n "$RTAG" ] && gh release download "$RTAG" -R "$PVT" -p "prep_bundle.tar" --clobber 2>/dev/null; then
@@ -59,6 +60,13 @@ jobs:
             echo "♻️ Reusing existing prep_bundle on $RTAG (0 API calls used)!"
             exit 0
           fi
+          for t in $(gh release list -R "$PVT" --limit 15 --json tagName --jq '.[].tagName' 2>/dev/null | grep '^tmp-matrix-' || true); do
+            gh release delete "$t" -R "$PVT" --yes --cleanup-tag 2>/dev/null || true
+          done
+          for br in $(git ls-remote --heads origin '_bus_tmp-matrix-*' 2>/dev/null | awk '{print $2}' | sed 's#refs/heads/##' || true); do
+            git push origin --delete "$br" 2>/dev/null || true
+          done
+
           BTAG="tmp-matrix-${{ github.run_id }}"
           echo "tag=$BTAG" >> "$GITHUB_OUTPUT"
           bash scripts/ci_fast_setup.sh
@@ -66,19 +74,56 @@ jobs:
           mkdir -p matrix_bundle
           OK=0
           for ATT in 1 2; do
-            if python3 -u matrix_v85.py --mode prep --topic "${{ inputs.case_topic }}" --fmt "${{ inputs.format_type }}" --dur "${{ inputs.duration_mode }}" --bundle-dir matrix_bundle > matrix_bundle/private_prep.log 2>&1; then
+            if python3 -u matrix_v85.py --mode prep --topic "${{ inputs.case_topic }}" --fmt "${{ inputs.format_type }}" --dur "${{ inputs.duration_mode }}" --bundle-dir matrix_bundle > /tmp/private_prep.log 2>&1; then
               OK=1; break
             fi
             sleep 8
           done
-          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_)[A-Za-z0-9_.-]+/***REDACTED***/g' matrix_bundle/private_prep.log || true
-          [ "$OK" = "1" ] || { tail -n 25 matrix_bundle/private_prep.log; exit 1; }
-          for t in $(gh release list -R "$PVT" --limit 20 --json tagName --jq '.[].tagName' | grep '^tmp-matrix-' || true); do
-            gh release delete "$t" -R "$PVT" --yes --cleanup-tag || true
+          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/private_prep.log 2>/dev/null || true
+          if [ "$OK" != "1" ]; then
+            tail -n 35 /tmp/private_prep.log || true
+            exit 1
+          fi
+
+          tar -I "gzip -1" -cf prep_bundle.tar matrix_bundle
+
+          REL_OK=0
+          git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
+          git tag -f "$BTAG" && git push -f origin "refs/tags/$BTAG" 2>/dev/null || true
+          sleep 2
+          for r in 1 2 3 4 5 6; do
+            if gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$BTAG" -R "$PVT" --prerelease --title "Private Bus $BTAG" --notes "Encrypted private shard bus"; then
+              REL_OK=1; break
+            fi
+            echo "⚠️ GitHub Releases API 500/blip (attempt $r/6), retrying in $((r*4))s..."
+            sleep $((r*4))
           done
-          tar -cf prep_bundle.tar matrix_bundle
-          gh release create "$BTAG" prep_bundle.tar -R "$PVT" --prerelease --title "Private Bus $BTAG" --notes "Encrypted private shard bus"
-          rm -rf matrix_bundle prep_bundle.tar
+          UP_OK=0
+          if [ "$REL_OK" = "1" ]; then
+            for r in 1 2 3 4 5 6; do
+              if gh release upload "$BTAG" prep_bundle.tar -R "$PVT" --clobber; then
+                UP_OK=1; break
+              fi
+              sleep $((r*4))
+            done
+          fi
+
+          if [ "$UP_OK" != "1" ]; then
+            echo "🛡️ Activating Private Git-Branch Failover Bus (_bus_$BTAG)..."
+            BDIR=$(mktemp -d)
+            split -b 42M prep_bundle.tar "$BDIR/prep_part_"
+            (
+              cd "$BDIR"
+              git init -q
+              git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
+              git checkout -q -b "_bus_$BTAG"
+              git add prep_part_*
+              git commit -q -m "Private bus $BTAG"
+              git push -f "https://x-access-token:${GH_TOKEN}@github.com/${PVT}.git" "_bus_$BTAG"
+            )
+            rm -rf "$BDIR"
+          fi
+          rm -rf matrix_bundle prep_bundle.tar /tmp/private_prep.log
 
   render_shard:
     if: github.actor == 'habiburmunshi314-eng'
@@ -94,6 +139,7 @@ jobs:
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
           token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -111,6 +157,7 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
+          set -e
           PVT="habiburmunshi314-eng/content-factory-cloud"
           BTAG="${{ needs.prep_master.outputs.bus_tag }}"
           if [ -n "${{ inputs.resume_tag }}" ] && gh release download "$BTAG" -R "$PVT" -p "shard_${{ matrix.shard }}.tar" --clobber 2>/dev/null; then
@@ -121,20 +168,60 @@ jobs:
           bash scripts/ci_fast_setup.sh
           pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
           python3 -c "from engine_v72.stage1_cinema import warmup_stage1_models; warmup_stage1_models()" >/dev/null 2>&1 || true
-          gh release download "$BTAG" -R "$PVT" -p "prep_bundle.tar" --clobber
+
+          DL_OK=0
+          for r in 1 2 3 4; do
+            if gh release download "$BTAG" -R "$PVT" -p "prep_bundle.tar" --clobber 2>/dev/null; then
+              DL_OK=1; break
+            fi
+            sleep 4
+          done
+          if [ "$DL_OK" != "1" ]; then
+            BDIR=$(mktemp -d)
+            git clone -q --depth 1 --branch "_bus_$BTAG" "https://x-access-token:${GH_TOKEN}@github.com/${PVT}.git" "$BDIR"
+            cat "$BDIR"/prep_part_* > prep_bundle.tar
+            rm -rf "$BDIR"
+          fi
           tar -xf prep_bundle.tar && rm -f prep_bundle.tar
+
           OK=0
           for ATT in 1 2; do
-            if python3 -u matrix_v85.py --mode shard --bundle-dir matrix_bundle --shard-dir "shard_out_${{ matrix.shard }}" --shard-idx "${{ matrix.shard }}" --shard-count 4 > shard.log 2>&1; then
+            if python3 -u matrix_v85.py --mode shard --bundle-dir matrix_bundle --shard-dir "shard_out_${{ matrix.shard }}" --shard-idx "${{ matrix.shard }}" --shard-count 4 > /tmp/shard.log 2>&1; then
               OK=1; break
             fi
             sleep 6
           done
-          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_)[A-Za-z0-9_.-]+/***REDACTED***/g' shard.log || true
-          [ "$OK" = "1" ] || { tail -n 25 shard.log; exit 1; }
-          tar -cf "shard_${{ matrix.shard }}.tar" "shard_out_${{ matrix.shard }}"
-          for r in 1 2 3 4; do gh release upload "$BTAG" "shard_${{ matrix.shard }}.tar" -R "$PVT" --clobber && break; sleep 4; done
-          rm -rf matrix_bundle "shard_out_${{ matrix.shard }}" "shard_${{ matrix.shard }}.tar" shard.log
+          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/shard.log 2>/dev/null || true
+          if [ "$OK" != "1" ]; then
+            tail -n 35 /tmp/shard.log || true
+            exit 1
+          fi
+
+          tar -I "gzip -1" -cf "shard_${{ matrix.shard }}.tar" "shard_out_${{ matrix.shard }}"
+          SH_UP=0
+          for r in 1 2 3 4 5 6; do
+            if gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$BTAG" -R "$PVT" --prerelease --title "Private Bus $BTAG" --notes "Encrypted private shard bus" 2>/dev/null; then
+              if gh release upload "$BTAG" "shard_${{ matrix.shard }}.tar" -R "$PVT" --clobber; then
+                SH_UP=1; break
+              fi
+            fi
+            sleep $((r*4))
+          done
+          if [ "$SH_UP" != "1" ]; then
+            SDIR_B=$(mktemp -d)
+            split -b 42M "shard_${{ matrix.shard }}.tar" "$SDIR_B/sh${{ matrix.shard }}_part_"
+            (
+              cd "$SDIR_B"
+              git init -q
+              git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
+              git checkout -q -b "_bus_${BTAG}_s${{ matrix.shard }}"
+              git add sh${{ matrix.shard }}_part_*
+              git commit -q -m "Shard ${{ matrix.shard }} bus"
+              git push -f "https://x-access-token:${GH_TOKEN}@github.com/${PVT}.git" "_bus_${BTAG}_s${{ matrix.shard }}"
+            )
+            rm -rf "$SDIR_B"
+          fi
+          rm -rf matrix_bundle "shard_out_${{ matrix.shard }}" "shard_${{ matrix.shard }}.tar" /tmp/shard.log
 
   merge_release:
     if: github.actor == 'habiburmunshi314-eng'
@@ -154,12 +241,13 @@ jobs:
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-cf-pip-v102
-      - name: Low-RAM Merge + 5 Shorts + Private Release & Telegram Delivery
+      - name: Low-RAM Merge + 5 Shorts + HTTP-500 Immune Release & Telegram Delivery
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
+          set -e
           PVT="habiburmunshi314-eng/content-factory-cloud"
           BTAG="${{ needs.prep_master.outputs.bus_tag }}"
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
@@ -169,21 +257,59 @@ jobs:
           bash scripts/ci_fast_setup.sh
           pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair
           mkdir -p all_shards
-          gh release download "$BTAG" -R "$PVT" -p "prep_bundle.tar" -p "shard_*.tar" --clobber
+
+          if ! gh release download "$BTAG" -R "$PVT" -p "prep_bundle.tar" --clobber 2>/dev/null; then
+            BDIR=$(mktemp -d)
+            git clone -q --depth 1 --branch "_bus_$BTAG" "https://x-access-token:${GH_TOKEN}@github.com/${PVT}.git" "$BDIR"
+            cat "$BDIR"/prep_part_* > prep_bundle.tar
+            rm -rf "$BDIR"
+          fi
           tar -xf prep_bundle.tar && rm -f prep_bundle.tar
-          for tf in shard_*.tar; do tar -xf "$tf" -C all_shards && rm -f "$tf"; done
-          python3 -u matrix_v85.py --mode merge --bundle-dir matrix_bundle --shards-root all_shards --shard-count 4 --out-dir output_v72 > merge.log 2>&1 || { tail -n 25 merge.log; exit 1; }
-          ZNAME="Detective_V72_Render_${{ github.run_id }}.zip"
-          python3 -c "import os,glob,zipfile; z=zipfile.ZipFile('$ZNAME','w',zipfile.ZIP_STORED); [z.write(p,os.path.basename(p)) for p in sorted(glob.glob('output_v72/*')) if os.path.isfile(p)]; z.close()"
-          gh release create "render-${{ github.run_id }}" "$ZNAME" -R "$PVT" --title "Matrix Render #${{ github.run_id }}" --notes "V10.2 Unlimited Worker Render + 5 Viral Loop-Shorts"
+
+          for k in 0 1 2 3; do
+            if ! gh release download "$BTAG" -R "$PVT" -p "shard_${k}.tar" --clobber 2>/dev/null; then
+              SDB=$(mktemp -d)
+              git clone -q --depth 1 --branch "_bus_${BTAG}_s${k}" "https://x-access-token:${GH_TOKEN}@github.com/${PVT}.git" "$SDB"
+              cat "$SDB"/sh${k}_part_* > "shard_${k}.tar"
+              rm -rf "$SDB"
+            fi
+            tar -xf "shard_${k}.tar" -C all_shards && rm -f "shard_${k}.tar"
+          done
+
+          python3 -u matrix_v85.py --mode merge --bundle-dir matrix_bundle --shards-root all_shards --shard-count 4 --out-dir output_v72 > /tmp/merge.log 2>&1 || { tail -n 35 /tmp/merge.log; exit 1; }
+
           if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
             for sf in output_v72/*_SEO_PACK.txt output_v72/*_5_SHORTS_PACK.txt output_v72/*_thumbnail.jpg output_v72/*_Short_*.mp4; do
               [ -f "$sf" ] && [ $(stat -c%s "$sf") -lt 49000000 ] && curl -sS -F "chat_id=$TG_CHAT_ID" -F "document=@$sf" "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" >/dev/null || true
             done
           fi
-          gh release delete "$BTAG" -R "$PVT" --yes --cleanup-tag || true
-          for t in $(gh release list -R "$PVT" --limit 25 --json tagName --jq '.[].tagName' | grep '^render-' | tail -n +5 || true); do gh release delete "$t" -R "$PVT" --yes --cleanup-tag || true; done
+
+          ZNAME="Detective_V72_Render_${{ github.run_id }}.zip"
+          python3 -c "import os,glob,zipfile; z=zipfile.ZipFile('$ZNAME','w',zipfile.ZIP_STORED); [z.write(p,os.path.basename(p)) for p in sorted(glob.glob('output_v72/*')) if os.path.isfile(p)]; z.close()"
+
+          RTAG_OUT="render-${{ github.run_id }}"
           git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
+          git tag -f "$RTAG_OUT" && git push -f origin "refs/tags/$RTAG_OUT" 2>/dev/null || true
+          sleep 2
+          for r in 1 2 3 4 5 6; do
+            if gh release view "$RTAG_OUT" -R "$PVT" >/dev/null 2>&1 || gh release create "$RTAG_OUT" -R "$PVT" --title "Matrix Render #${{ github.run_id }}" --notes "V10.8 Unlimited Worker Render + 5 Viral Loop-Shorts"; then
+              break
+            fi
+            sleep $((r*4))
+          done
+          for r in 1 2 3 4 5 6; do
+            gh release upload "$RTAG_OUT" "$ZNAME" -R "$PVT" --clobber && break
+            sleep $((r*4))
+          done
+
+          gh release delete "$BTAG" -R "$PVT" --yes --cleanup-tag 2>/dev/null || true
+          for br in "_bus_$BTAG" "_bus_${BTAG}_s0" "_bus_${BTAG}_s1" "_bus_${BTAG}_s2" "_bus_${BTAG}_s3"; do
+            git push origin --delete "$br" 2>/dev/null || true
+          done
+          for t in $(gh release list -R "$PVT" --limit 25 --json tagName --jq '.[].tagName' 2>/dev/null | grep '^render-' | tail -n +5 || true); do
+            gh release delete "$t" -R "$PVT" --yes --cleanup-tag 2>/dev/null || true
+          done
+
           git add engine_v72/used_history.json engine_v72/channel_brain_ledger.json engine_v72/retention_playbook.json 2>/dev/null || true
-          git diff --cached --quiet || (git commit -m "Sync V10.2 Brain" && git pull --rebase --autostash -X ours origin main && git push origin main) || true
-          rm -rf output_v72 all_shards matrix_bundle "$ZNAME" merge.log
+          git diff --cached --quiet || (git commit -m "Sync V10.8 Brain" && git pull --rebase --autostash -X ours origin main && git push origin main) || true
+          rm -rf output_v72 all_shards matrix_bundle "$ZNAME" /tmp/merge.log
