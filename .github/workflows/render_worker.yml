@@ -50,6 +50,9 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKENS_POOL: ${{ secrets.HF_TOKENS_POOL }}
+          HF_ACTIVE_ROUTE: ${{ secrets.HF_ACTIVE_ROUTE }}
+          CF_WORKERS_POOL: ${{ secrets.CF_WORKERS_POOL }}
         run: |
           set -e
           PVT="habiburmunshi314-eng/content-factory-cloud"
@@ -79,7 +82,7 @@ jobs:
             fi
             sleep 8
           done
-          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/private_prep.log 2>/dev/null || true
+          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/private_prep.log 2>/dev/null || true
           if [ "$OK" != "1" ]; then
             tail -n 35 /tmp/private_prep.log || true
             exit 1
@@ -156,6 +159,9 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKENS_POOL: ${{ secrets.HF_TOKENS_POOL }}
+          HF_ACTIVE_ROUTE: ${{ secrets.HF_ACTIVE_ROUTE }}
+          CF_WORKERS_POOL: ${{ secrets.CF_WORKERS_POOL }}
         run: |
           set -e
           PVT="habiburmunshi314-eng/content-factory-cloud"
@@ -191,7 +197,7 @@ jobs:
             fi
             sleep 6
           done
-          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/shard.log 2>/dev/null || true
+          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/shard.log 2>/dev/null || true
           if [ "$OK" != "1" ]; then
             tail -n 35 /tmp/shard.log || true
             exit 1
