@@ -77,7 +77,7 @@ jobs:
           mkdir -p matrix_bundle
           OK=0
           set +e
-          timeout 25m python3 -u matrix_v85.py --mode prep --topic "${{ inputs.case_topic }}" --fmt "${{ inputs.format_type }}" --dur "${{ inputs.duration_mode }}" --bundle-dir matrix_bundle 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/private_prep.log
+          timeout 42m python3 -u matrix_v85.py --mode prep --topic "${{ inputs.case_topic }}" --fmt "${{ inputs.format_type }}" --dur "${{ inputs.duration_mode }}" --bundle-dir matrix_bundle 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/private_prep.log
           P_RC=${PIPESTATUS[0]}
           set -e
           if [ "$P_RC" = "0" ]; then
@@ -192,12 +192,13 @@ jobs:
           tar -xf prep_bundle.tar && rm -f prep_bundle.tar
 
           OK=0
-          for ATT in 1 2; do
-            if python3 -u matrix_v85.py --mode shard --bundle-dir matrix_bundle --shard-dir "shard_out_${{ matrix.shard }}" --shard-idx "${{ matrix.shard }}" --shard-count 4 > /tmp/shard.log 2>&1; then
-              OK=1; break
-            fi
-            sleep 6
-          done
+          set +e
+          python3 -u matrix_v85.py --mode shard --bundle-dir matrix_bundle --shard-dir "shard_out_${{ matrix.shard }}" --shard-idx "${{ matrix.shard }}" --shard-count 4 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/shard.log
+          S_RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$S_RC" = "0" ]; then
+            OK=1
+          fi
           sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/shard.log 2>/dev/null || true
           if [ "$OK" != "1" ]; then
             tail -n 35 /tmp/shard.log || true
