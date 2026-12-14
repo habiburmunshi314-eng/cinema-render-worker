@@ -76,12 +76,13 @@ jobs:
           pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
           mkdir -p matrix_bundle
           OK=0
-          for ATT in 1 2; do
-            if python3 -u matrix_v85.py --mode prep --topic "${{ inputs.case_topic }}" --fmt "${{ inputs.format_type }}" --dur "${{ inputs.duration_mode }}" --bundle-dir matrix_bundle > /tmp/private_prep.log 2>&1; then
-              OK=1; break
-            fi
-            sleep 8
-          done
+          set +e
+          timeout 25m python3 -u matrix_v85.py --mode prep --topic "${{ inputs.case_topic }}" --fmt "${{ inputs.format_type }}" --dur "${{ inputs.duration_mode }}" --bundle-dir matrix_bundle 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/private_prep.log
+          P_RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$P_RC" = "0" ]; then
+            OK=1
+          fi
           sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/private_prep.log 2>/dev/null || true
           if [ "$OK" != "1" ]; then
             tail -n 35 /tmp/private_prep.log || true
