@@ -39,6 +39,7 @@ defaults:
 
 # Trusted helpers; user inputs are passed as environment variables.
 env:
+  V13_FFMPEG_SHA256: ${{ vars.V13_FFMPEG_SHA256 }}
   V13_SAFETY: |
     v13_fail() { printf 'V13 safety: %s\n' "$1" >&2; return 1; }
     v13_tag_valid() { [[ "$1" =~ ^v13-matrix-[1-9][0-9]*-[1-9][0-9]*$ ]]; }
@@ -124,7 +125,7 @@ env:
 jobs:
   prep_master:
     if: ${{ github.actor == 'habiburmunshi314-eng' && !inputs.delivery_only }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
       bus_tag: ${{ steps.bus.outputs.tag }}
@@ -143,7 +144,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: ${{ runner.os }}-cf-pip-v102
+          key: ${{ runner.os }}-cf-pip-v13-${{ hashFiles('requirements-v13.lock') }}
       - name: Prep Script & Voices (HTTP-500 Immune + Git-Branch Failover Bus)
         id: bus
         env:
@@ -176,7 +177,7 @@ jobs:
             ENGINE_SHA=$(git rev-parse HEAD)
           fi
           v13_identity
-          test -f engine_v72/v13_final_qa.py && test -f engine_v72/v13_checkpoint.py || { v13_fail 'PR-03 engine unavailable; use the matching recovery workflow'; exit 1; }
+          test -f engine_v72/v13_final_qa.py && test -f engine_v72/v13_checkpoint.py && test -f engine_v72/v13_state.py && test -f requirements-v13.lock || { v13_fail 'PR-05 engine unavailable; use the matching recovery workflow'; exit 1; }
           V13_CP_INPUT_HASH=$(python3 -m engine_v72.v13_checkpoint input-hash)
           v13_cp_bind
           printf 'tag=%s\nengine_sha=%s\ninput_hash=%s\n' "$BTAG" "$ENGINE_SHA" "$V13_CP_INPUT_HASH" >> "$GITHUB_OUTPUT"
@@ -208,8 +209,12 @@ jobs:
             [[ "$REL_OK" == 1 ]] || { v13_fail 'private checkpoint release unavailable'; exit 1; }
             v13_cp init
           fi
-          bash scripts/ci_fast_setup.sh
-          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          bash scripts/ci_locked_setup.sh
+          export PATH="/usr/local/bin:$PATH"
+          python3 -m venv "$RUNNER_TEMP/v13-python"
+          source "$RUNNER_TEMP/v13-python/bin/activate"
+          python3 -m pip install -q --disable-pip-version-check --only-binary=:all: --no-deps -r requirements-v13.lock
+          python3 -m pip check
           mkdir -p matrix_bundle
           OK=0
           set +e
@@ -225,6 +230,9 @@ jobs:
             exit 1
           fi
 
+          # Restore the selected topic even when prep reused the locked script.
+          python3 -c 'from engine_v72 import v13_state as s; p=s.read("matrix_bundle/prep_state.json"); s.remember_topic(s.FILES[0], p["script_data"]["topic"])'
+          python3 -m engine_v72.v13_state snapshot matrix_bundle/v13_memory.json
           v13_write_marker matrix_bundle
           v13_cp seal matrix_bundle prep_bundle.tar
 
@@ -268,7 +276,7 @@ jobs:
   render_shard:
     if: github.actor == 'habiburmunshi314-eng'
     needs: prep_master
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -287,7 +295,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: ${{ runner.os }}-cf-pip-v102
+          key: ${{ runner.os }}-cf-pip-v13-${{ hashFiles('requirements-v13.lock') }}
       - name: Render Parallel Shard ${{ matrix.shard }}/4
         env:
           BTAG: ${{ needs.prep_master.outputs.bus_tag }}
@@ -338,8 +346,12 @@ jobs:
               [[ "$rc" == 1 ]] || { v13_fail 'shard checkpoint lookup inconclusive'; exit 1; }
             fi
           fi
-          bash scripts/ci_fast_setup.sh
-          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          bash scripts/ci_locked_setup.sh
+          export PATH="/usr/local/bin:$PATH"
+          python3 -m venv "$RUNNER_TEMP/v13-python"
+          source "$RUNNER_TEMP/v13-python/bin/activate"
+          python3 -m pip install -q --disable-pip-version-check --only-binary=:all: --no-deps -r requirements-v13.lock
+          python3 -m pip check
           python3 -c "from engine_v72.stage1_cinema import warmup_stage1_models; warmup_stage1_models()" >/dev/null 2>&1 || true
 
           OK=0
@@ -386,7 +398,7 @@ jobs:
   merge_release:
     if: github.actor == 'habiburmunshi314-eng'
     needs: [prep_master, render_shard]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -401,7 +413,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: ${{ runner.os }}-cf-pip-v102
+          key: ${{ runner.os }}-cf-pip-v13-${{ hashFiles('requirements-v13.lock') }}
       - name: Low-RAM Merge + 5 Shorts + HTTP-500 Immune Release & Telegram Delivery
         env:
           BTAG: ${{ needs.prep_master.outputs.bus_tag }}
@@ -422,8 +434,12 @@ jobs:
           if [ ! -f /extra_swap_10g ]; then
             sudo fallocate -l 10G /extra_swap_10g && sudo chmod 600 /extra_swap_10g && sudo mkswap /extra_swap_10g && sudo swapon /extra_swap_10g || true
           fi
-          bash scripts/ci_fast_setup.sh
-          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair
+          bash scripts/ci_locked_setup.sh
+          export PATH="/usr/local/bin:$PATH"
+          python3 -m venv "$RUNNER_TEMP/v13-python"
+          source "$RUNNER_TEMP/v13-python/bin/activate"
+          python3 -m pip install -q --disable-pip-version-check --only-binary=:all: --no-deps -r requirements-v13.lock
+          python3 -m pip check
           mkdir -p all_shards
 
           v13_fetch_archive prep_bundle.tar "_bus_$BTAG" prep_part_
@@ -440,12 +456,16 @@ jobs:
             rm -f "shard_${k}.tar"
           done
 
+          # Prep and merge are separate runners: restore the verified private memory snapshot.
+          python3 -m engine_v72.v13_state restore matrix_bundle/v13_memory.json
           python3 -u matrix_v85.py --mode merge --bundle-dir matrix_bundle --shards-root all_shards --shard-count 4 --out-dir output_v72 > /tmp/merge.log 2>&1 || { tail -n 35 /tmp/merge.log | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g'; exit 1; }
 
           ZNAME="Detective_V72_Render_${GITHUB_RUN_ID}.zip"
           RTAG_OUT="render-${GITHUB_RUN_ID}"
           # Package only files that passed independent final QA. Persist before final delivery.
           v13_qa package output_v72 "$ZNAME" "$RTAG_OUT"
+          # Bind final memory to the exact ZIP before publishing the delivery checkpoint.
+          python3 -c 'import sys; from engine_v72 import v13_checkpoint as cp, v13_state as s; h=cp.file_hash(sys.argv[1]); cp.current().save_json("final-ledger-"+h, "ledger", {p:s.read(p) for p in s.FILES})' "$ZNAME"
           BACKUP_OK=0
           for r in 1 2 3; do
             if v13_qa backup "$ZNAME"; then BACKUP_OK=1; break; fi
@@ -467,23 +487,16 @@ jobs:
           fi
           git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
 
-          # Apply only the existing ledger changes to current main, never the pinned engine tree.
+          # State-only three-way merge against the latest private main. No force push.
           LEDGER_OK=1
           STATE_DIR=$(mktemp -d)
-          STATE_PATCH="$STATE_DIR/v13-ledger.patch"
-          git add engine_v72/used_history.json engine_v72/channel_brain_ledger.json engine_v72/retention_playbook.json
-          git diff --cached --binary -- engine_v72/used_history.json engine_v72/channel_brain_ledger.json engine_v72/retention_playbook.json > "$STATE_PATCH"
-          if [[ -s "$STATE_PATCH" ]]; then
-            if [[ "$GITHUB_REF" == refs/heads/main ]] && git fetch origin refs/heads/main && git worktree add --detach "$STATE_DIR/worktree" FETCH_HEAD && git -C "$STATE_DIR/worktree" apply --index "$STATE_PATCH" && git -C "$STATE_DIR/worktree" commit -m "Sync V13 Brain" && git -C "$STATE_DIR/worktree" push origin HEAD:refs/heads/main; then
-              echo "V13: ledger synchronized"
-            else
-              LEDGER_OK=0
-              echo "::warning::Ledger sync deferred; retaining recovery checkpoint and saving private patch"
-              gh release upload "$RTAG_OUT" "$STATE_PATCH" -R "$PVT" --clobber
-            fi
-            if [[ -d "$STATE_DIR/worktree" ]]; then
-              git worktree remove --force "$STATE_DIR/worktree"
-            fi
+          STATE_FILE="$STATE_DIR/v13-ledger-pending.json"
+          python3 -m engine_v72.v13_state snapshot "$STATE_FILE"
+          if [[ "$GITHUB_REF" == refs/heads/main ]] && python3 -m engine_v72.v13_state sync "$ENGINE_SHA" "$STATE_FILE"; then
+            echo "V13: ledger synchronized"
+          else
+            LEDGER_OK=0
+            echo "::warning::Ledger sync deferred; verified documentary remains delivered and private checkpoint retained"
           fi
           rm -rf "$STATE_DIR"
 
@@ -500,7 +513,7 @@ jobs:
 
   delivery_recovery:
     if: ${{ github.actor == 'habiburmunshi314-eng' && inputs.delivery_only }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -540,4 +553,13 @@ jobs:
           v13_create_final_release
           v13_deliver_verified "$ZNAME"
           echo "V13: original release recovered from verified final checkpoint; no render or generation"
-          # Keep the checkpoint. Ledger reconciliation is a separate later action.
+          # Keep the checkpoint; reconcile only its exact final memory snapshot, if available.
+          if [[ -f engine_v72/v13_state.py ]]; then
+            if python3 -c 'import sys; from engine_v72 import v13_checkpoint as cp, v13_state as s; h=cp.file_hash(sys.argv[1]); data=cp.current().load_json("final-ledger-"+h, "ledger"); assert isinstance(data,dict) and set(data)==set(s.FILES); s.atomic_write("v13-recovered-memory.json",data)' "$ZNAME" && python3 -m engine_v72.v13_state restore v13-recovered-memory.json; then
+              if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+                python3 -m engine_v72.v13_state sync "$ENGINE_SHA" /tmp/v13-ledger-pending.json || echo "::warning::Ledger reconciliation deferred; checkpoint retained"
+              fi
+            else
+              echo "::warning::Final memory snapshot unavailable; delivery remains verified"
+            fi
+          fi
