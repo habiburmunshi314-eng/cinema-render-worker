@@ -1,4 +1,5 @@
 name: Cinema Unlimited Parallel Worker
+run-name: ${{ inputs.request_id != '' && format('V13 request {0}', inputs.request_id) || 'Cinema documentary' }}
 
 on:
   workflow_dispatch:
@@ -20,6 +21,10 @@ on:
         required: false
         default: ''
 
+      request_id:
+        description: 'Optional controller correlation ID (32 lowercase hex characters; no topic or secret)'
+        required: false
+        default: ''
       delivery_only:
         description: 'Recover an already QA-verified final ZIP (requires PR-04 resume tag and original inputs)'
         type: boolean
@@ -148,6 +153,7 @@ jobs:
       - name: Prep Script & Voices (HTTP-500 Immune + Git-Branch Failover Bus)
         id: bus
         env:
+          REQUEST_ID: ${{ inputs.request_id }}
           CASE_TOPIC: ${{ inputs.case_topic }}
           FORMAT_TYPE: ${{ inputs.format_type }}
           DURATION_MODE: ${{ inputs.duration_mode }}
@@ -167,6 +173,7 @@ jobs:
           PVT="habiburmunshi314-eng/content-factory-cloud"
           source /dev/stdin <<< "$V13_SAFETY"
           v13_validate_inputs
+          [[ -z "$REQUEST_ID" || "$REQUEST_ID" =~ ^[a-f0-9]{32}$ ]] || { v13_fail 'invalid controller request ID'; exit 1; }
           if [[ -n "$RESUME_TAG" ]]; then
             BTAG="$RESUME_TAG"
             git fetch --no-tags --depth=1 origin "refs/tags/$BTAG"
@@ -474,6 +481,7 @@ jobs:
           [[ "$BACKUP_OK" == 1 ]] || { v13_fail 'final checkpoint unavailable; shards retained'; exit 1; }
           v13_create_final_release
           v13_deliver_verified "$ZNAME"
+          printf 'V13_DELIVERY_RELEASE=%s\n' "$RTAG_OUT"
           DELIVERY_OK=1
           echo "V13: verified final ZIP and SHA-256 receipt published"
 
@@ -527,6 +535,7 @@ jobs:
           python-version: '3.11'
       - name: Recover verified final package only (no generation)
         env:
+          REQUEST_ID: ${{ inputs.request_id }}
           CASE_TOPIC: ${{ inputs.case_topic }}
           FORMAT_TYPE: ${{ inputs.format_type }}
           DURATION_MODE: ${{ inputs.duration_mode }}
@@ -537,6 +546,7 @@ jobs:
           PVT="habiburmunshi314-eng/content-factory-cloud"
           source /dev/stdin <<< "$V13_SAFETY"
           v13_validate_inputs
+          [[ -z "$REQUEST_ID" || "$REQUEST_ID" =~ ^[a-f0-9]{32}$ ]] || { v13_fail 'invalid controller request ID'; exit 1; }
           [[ -n "$RESUME_TAG" ]] || { v13_fail 'delivery-only mode requires a resume tag'; exit 1; }
           BTAG="$RESUME_TAG"
           git fetch --no-tags --depth=1 origin "refs/tags/$BTAG"
@@ -552,6 +562,7 @@ jobs:
           RTAG_OUT=$(v13_qa destination "$ZNAME")
           v13_create_final_release
           v13_deliver_verified "$ZNAME"
+          printf 'V13_DELIVERY_RELEASE=%s\n' "$RTAG_OUT"
           echo "V13: original release recovered from verified final checkpoint; no render or generation"
           # Keep the checkpoint; reconcile only its exact final memory snapshot, if available.
           if [[ -f engine_v72/v13_state.py ]]; then
