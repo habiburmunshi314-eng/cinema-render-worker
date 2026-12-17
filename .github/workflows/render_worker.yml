@@ -20,6 +20,12 @@ on:
         required: false
         default: ''
 
+      delivery_only:
+        description: 'Recover an already QA-verified final ZIP (requires PR-04 resume tag and original inputs)'
+        type: boolean
+        required: false
+        default: false
+
 permissions:
   contents: read
 
@@ -93,10 +99,31 @@ env:
       [[ -z "$remote" ]] || return 0
       return 1
     }
+    v13_qa() { python3 -m engine_v72.v13_final_qa "$@"; }
+    v13_create_final_release() {
+      [[ "$RTAG_OUT" =~ ^render-[1-9][0-9]*$ ]] || { v13_fail 'invalid final release tag'; return 1; }
+      v13_ensure_tag "$RTAG_OUT" || return 1
+      local r
+      for r in 1 2 3 4 5 6; do
+        if gh release view "$RTAG_OUT" -R "$PVT" >/dev/null 2>&1 || gh release create "$RTAG_OUT" -R "$PVT" --verify-tag --title "Matrix Render ${RTAG_OUT#render-}" --notes "V13 verified documentary package"; then
+          return 0
+        fi
+        sleep $((r*4))
+      done
+      v13_fail 'final release unavailable; verified backup retained'
+    }
+    v13_deliver_verified() {
+      local r
+      for r in 1 2 3; do
+        if v13_qa deliver "$1"; then return 0; fi
+        sleep $((r*4))
+      done
+      v13_fail 'final delivery unconfirmed; verified backup retained'
+    }
 
 jobs:
   prep_master:
-    if: github.actor == 'habiburmunshi314-eng'
+    if: ${{ github.actor == 'habiburmunshi314-eng' && !inputs.delivery_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -149,12 +176,14 @@ jobs:
             ENGINE_SHA=$(git rev-parse HEAD)
           fi
           v13_identity
-          test -f engine_v72/v13_checkpoint.py || { v13_fail 'PR-03 engine unavailable; use the matching recovery workflow'; exit 1; }
+          test -f engine_v72/v13_final_qa.py && test -f engine_v72/v13_checkpoint.py || { v13_fail 'PR-03 engine unavailable; use the matching recovery workflow'; exit 1; }
           V13_CP_INPUT_HASH=$(python3 -m engine_v72.v13_checkpoint input-hash)
           v13_cp_bind
           printf 'tag=%s\nengine_sha=%s\ninput_hash=%s\n' "$BTAG" "$ENGINE_SHA" "$V13_CP_INPUT_HASH" >> "$GITHUB_OUTPUT"
           if [[ -n "$RESUME_TAG" ]]; then
             v13_cp resume
+            FINAL_COUNT=$(gh release view "$BTAG" -R "$PVT" --json assets | jq -er '[.assets[] | select(.name | startswith("v13-final-"))] | length')
+            [[ "$FINAL_COUNT" == 0 ]] || { v13_fail 'final package exists; use delivery_only=true'; exit 1; }
             if v13_archive_exists prep_bundle.tar "_bus_$BTAG"; then
               v13_fetch_archive prep_bundle.tar "_bus_$BTAG" prep_part_
               v13_cp verify prep_bundle.tar matrix_bundle
@@ -411,35 +440,32 @@ jobs:
             rm -f "shard_${k}.tar"
           done
 
-          python3 -u matrix_v85.py --mode merge --bundle-dir matrix_bundle --shards-root all_shards --shard-count 4 --out-dir output_v72 > /tmp/merge.log 2>&1 || { tail -n 35 /tmp/merge.log; exit 1; }
+          python3 -u matrix_v85.py --mode merge --bundle-dir matrix_bundle --shards-root all_shards --shard-count 4 --out-dir output_v72 > /tmp/merge.log 2>&1 || { tail -n 35 /tmp/merge.log | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g'; exit 1; }
 
+          ZNAME="Detective_V72_Render_${GITHUB_RUN_ID}.zip"
+          RTAG_OUT="render-${GITHUB_RUN_ID}"
+          # Package only files that passed independent final QA. Persist before final delivery.
+          v13_qa package output_v72 "$ZNAME" "$RTAG_OUT"
+          BACKUP_OK=0
+          for r in 1 2 3; do
+            if v13_qa backup "$ZNAME"; then BACKUP_OK=1; break; fi
+            sleep $((r*4))
+          done
+          [[ "$BACKUP_OK" == 1 ]] || { v13_fail 'final checkpoint unavailable; shards retained'; exit 1; }
+          v13_create_final_release
+          v13_deliver_verified "$ZNAME"
+          DELIVERY_OK=1
+          echo "V13: verified final ZIP and SHA-256 receipt published"
+
+          # Telegram remains optional, after verified release, and only QA-listed files.
           if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
             for sf in output_v72/*_SEO_PACK.txt output_v72/*_5_SHORTS_PACK.txt output_v72/*_thumbnail.jpg output_v72/*_Short_*.mp4; do
-              [ -f "$sf" ] && [ $(stat -c%s "$sf") -lt 49000000 ] && curl -sS -F "chat_id=$TG_CHAT_ID" -F "document=@$sf" "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" >/dev/null || true
+              if [[ -f "$sf" ]] && jq -e --arg name "$(basename "$sf")" '.files | has($name)' output_v72/V13_FINAL_QA.json >/dev/null && [[ $(stat -c%s "$sf") -lt 49000000 ]]; then
+                curl -sS -F "chat_id=$TG_CHAT_ID" -F "document=@$sf" "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" >/dev/null || true
+              fi
             done
           fi
-
-          ZNAME="Detective_V72_Render_${{ github.run_id }}.zip"
-          python3 -c "import os,glob,zipfile; z=zipfile.ZipFile('$ZNAME','w',zipfile.ZIP_STORED); [z.write(p,os.path.basename(p)) for p in sorted(glob.glob('output_v72/*')) if os.path.isfile(p)]; z.close()"
-
-          RTAG_OUT="render-${{ github.run_id }}"
           git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
-          v13_ensure_tag "$RTAG_OUT"
-          sleep 2
-          for r in 1 2 3 4 5 6; do
-            if gh release view "$RTAG_OUT" -R "$PVT" >/dev/null 2>&1 || gh release create "$RTAG_OUT" -R "$PVT" --verify-tag --title "Matrix Render #${{ github.run_id }}" --notes "V10.8 Unlimited Worker Render + 5 Viral Loop-Shorts"; then
-              break
-            fi
-            sleep $((r*4))
-          done
-          DELIVERY_OK=0
-          for r in 1 2 3 4 5 6; do
-            if gh release upload "$RTAG_OUT" "$ZNAME" -R "$PVT" --clobber && v13_asset_uploaded "$ZNAME"; then
-              DELIVERY_OK=1; break
-            fi
-            sleep $((r*4))
-          done
-          [[ "$DELIVERY_OK" == 1 ]] || { v13_fail 'release upload unconfirmed; retaining checkpoint'; exit 1; }
 
           # Apply only the existing ledger changes to current main, never the pinned engine tree.
           LEDGER_OK=1
@@ -471,3 +497,47 @@ jobs:
             echo "V13: checkpoint retained (resume, prior attempt or deferred ledger)"
           fi
           rm -rf output_v72 all_shards matrix_bundle "$ZNAME" /tmp/merge.log
+
+  delivery_recovery:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && inputs.delivery_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          ref: main
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Recover verified final package only (no generation)
+        env:
+          CASE_TOPIC: ${{ inputs.case_topic }}
+          FORMAT_TYPE: ${{ inputs.format_type }}
+          DURATION_MODE: ${{ inputs.duration_mode }}
+          RESUME_TAG: ${{ inputs.resume_tag }}
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -e
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          source /dev/stdin <<< "$V13_SAFETY"
+          v13_validate_inputs
+          [[ -n "$RESUME_TAG" ]] || { v13_fail 'delivery-only mode requires a resume tag'; exit 1; }
+          BTAG="$RESUME_TAG"
+          git fetch --no-tags --depth=1 origin "refs/tags/$BTAG"
+          ENGINE_SHA=$(git rev-parse 'FETCH_HEAD^{commit}')
+          git checkout --detach "$ENGINE_SHA"
+          v13_identity
+          test -f engine_v72/v13_final_qa.py || { v13_fail 'PR-04 engine unavailable'; exit 1; }
+          V13_CP_INPUT_HASH=$(python3 -m engine_v72.v13_checkpoint input-hash)
+          v13_cp_bind
+          v13_cp resume
+          mkdir -p delivery_restore
+          ZNAME=$(v13_qa restore delivery_restore)
+          RTAG_OUT=$(v13_qa destination "$ZNAME")
+          v13_create_final_release
+          v13_deliver_verified "$ZNAME"
+          echo "V13: original release recovered from verified final checkpoint; no render or generation"
+          # Keep the checkpoint. Ledger reconciliation is a separate later action.
