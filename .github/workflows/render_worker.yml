@@ -16,7 +16,7 @@ on:
         required: true
         default: '1'
       resume_tag:
-        description: 'Optional v13-matrix-RUN-ATTEMPT checkpoint tag (same engine commit)'
+        description: 'Optional PR-03 v13-matrix-RUN-ATTEMPT tag; repeat original topic, format and duration'
         required: false
         default: ''
 
@@ -77,6 +77,22 @@ env:
       size=$(stat -c%s "$1") || return 1
       gh release view "$RTAG_OUT" -R "$PVT" --json assets | jq -e --arg name "$1" --argjson size "$size" 'any(.assets[]; .name == $name and .size == $size and .state == "uploaded")' >/dev/null
     }
+    v13_cp_bind() {
+      export V13_CP_ENABLED=1 V13_CP_TAG="$BTAG" V13_CP_ENGINE_SHA="$ENGINE_SHA"
+      export V13_CP_REPO="$PVT" V13_CP_INPUT_HASH
+      unset V13_PREP_DIGEST
+    }
+    v13_cp() { python3 -m engine_v72.v13_checkpoint "$@"; }
+    # 0=present, 1=confirmed absent, 2=transport error or incomplete upload.
+    v13_archive_exists() {
+      local state remote
+      state=$(gh release view "$BTAG" -R "$PVT" --json assets | jq -er --arg name "$1" '[.assets[] | select(.name == $name)] | if length == 0 then "missing" elif length == 1 and .[0].state == "uploaded" then "present" else "invalid" end') || return 2
+      [[ "$state" != invalid ]] || return 2
+      [[ "$state" != present ]] || return 0
+      remote=$(git ls-remote --refs origin "refs/heads/$2") || return 2
+      [[ -z "$remote" ]] || return 0
+      return 1
+    }
 
 jobs:
   prep_master:
@@ -86,6 +102,7 @@ jobs:
     outputs:
       bus_tag: ${{ steps.bus.outputs.tag }}
       engine_sha: ${{ steps.bus.outputs.engine_sha }}
+      input_hash: ${{ steps.bus.outputs.input_hash }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -127,19 +144,41 @@ jobs:
             git fetch --no-tags --depth=1 origin "refs/tags/$BTAG"
             ENGINE_SHA=$(git rev-parse 'FETCH_HEAD^{commit}')
             git checkout --detach "$ENGINE_SHA"
-            v13_identity
-            v13_fetch_archive prep_bundle.tar "_bus_$BTAG" prep_part_
-            v13_check_marker prep_bundle.tar matrix_bundle
-            rm -f prep_bundle.tar
-            printf 'tag=%s\nengine_sha=%s\n' "$BTAG" "$ENGINE_SHA" >> "$GITHUB_OUTPUT"
-            echo "V13: reusing verified checkpoint identity; no prep generation"
-            exit 0
+          else
+            BTAG="v13-matrix-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            ENGINE_SHA=$(git rev-parse HEAD)
           fi
-          BTAG="v13-matrix-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          ENGINE_SHA=$(git rev-parse HEAD)
           v13_identity
-          v13_ensure_tag "$BTAG"
-          printf 'tag=%s\nengine_sha=%s\n' "$BTAG" "$ENGINE_SHA" >> "$GITHUB_OUTPUT"
+          test -f engine_v72/v13_checkpoint.py || { v13_fail 'PR-03 engine unavailable; use the matching recovery workflow'; exit 1; }
+          V13_CP_INPUT_HASH=$(python3 -m engine_v72.v13_checkpoint input-hash)
+          v13_cp_bind
+          printf 'tag=%s\nengine_sha=%s\ninput_hash=%s\n' "$BTAG" "$ENGINE_SHA" "$V13_CP_INPUT_HASH" >> "$GITHUB_OUTPUT"
+          if [[ -n "$RESUME_TAG" ]]; then
+            v13_cp resume
+            if v13_archive_exists prep_bundle.tar "_bus_$BTAG"; then
+              v13_fetch_archive prep_bundle.tar "_bus_$BTAG" prep_part_
+              v13_cp verify prep_bundle.tar matrix_bundle
+              v13_check_marker prep_bundle.tar matrix_bundle
+              rm -f prep_bundle.tar
+              echo "V13: complete verified prep reused"
+              exit 0
+            else
+              rc=$?
+              [[ "$rc" == 1 ]] || { v13_fail 'prep checkpoint lookup inconclusive'; exit 1; }
+            fi
+            echo "V13: resuming from private script/voice checkpoints"
+          else
+            v13_ensure_tag "$BTAG"
+            REL_OK=0
+            for r in 1 2 3 4 5 6; do
+              if gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$BTAG" -R "$PVT" --verify-tag --prerelease --title "Private Bus $BTAG" --notes "Private V13 checkpoint bus"; then
+                REL_OK=1; break
+              fi
+              sleep $((r*4))
+            done
+            [[ "$REL_OK" == 1 ]] || { v13_fail 'private checkpoint release unavailable'; exit 1; }
+            v13_cp init
+          fi
           bash scripts/ci_fast_setup.sh
           pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
           mkdir -p matrix_bundle
@@ -158,13 +197,13 @@ jobs:
           fi
 
           v13_write_marker matrix_bundle
-          tar -I "gzip -1" -cf prep_bundle.tar matrix_bundle
+          v13_cp seal matrix_bundle prep_bundle.tar
 
           REL_OK=0
           git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
           sleep 2
           for r in 1 2 3 4 5 6; do
-            if gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$BTAG" -R "$PVT" --verify-tag --prerelease --title "Private Bus $BTAG" --notes "Encrypted private shard bus"; then
+            if gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$BTAG" -R "$PVT" --verify-tag --prerelease --title "Private Bus $BTAG" --notes "Private V13 checkpoint bus"; then
               REL_OK=1; break
             fi
             echo "⚠️ GitHub Releases API 500/blip (attempt $r/6), retrying in $((r*4))s..."
@@ -173,7 +212,7 @@ jobs:
           UP_OK=0
           if [ "$REL_OK" = "1" ]; then
             for r in 1 2 3 4 5 6; do
-              if gh release upload "$BTAG" prep_bundle.tar -R "$PVT" --clobber; then
+              if gh release upload "$BTAG" prep_bundle.tar -R "$PVT"; then
                 UP_OK=1; break
               fi
               sleep $((r*4))
@@ -224,6 +263,7 @@ jobs:
         env:
           BTAG: ${{ needs.prep_master.outputs.bus_tag }}
           ENGINE_SHA: ${{ needs.prep_master.outputs.engine_sha }}
+          V13_CP_INPUT_HASH: ${{ needs.prep_master.outputs.input_hash }}
           RESUME_TAG: ${{ inputs.resume_tag }}
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
           PYTHONUNBUFFERED: '1'
@@ -240,16 +280,8 @@ jobs:
           PVT="habiburmunshi314-eng/content-factory-cloud"
           source /dev/stdin <<< "$V13_SAFETY"
           v13_identity
-          if [[ -n "$RESUME_TAG" ]] && v13_fetch_archive "shard_${{ matrix.shard }}.tar" "_bus_${BTAG}_s${{ matrix.shard }}" "sh${{ matrix.shard }}_part_"; then
-            v13_check_marker "shard_${{ matrix.shard }}.tar" "shard_out_${{ matrix.shard }}"
-            rm -f "shard_${{ matrix.shard }}.tar"
-            echo "V13: compatible shard already present; skipping render"
-            exit 0
-          fi
-          bash scripts/ci_fast_setup.sh
-          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
-          python3 -c "from engine_v72.stage1_cinema import warmup_stage1_models; warmup_stage1_models()" >/dev/null 2>&1 || true
-
+          v13_cp_bind
+          v13_cp resume
           DL_OK=0
           for r in 1 2 3 4; do
             if v13_fetch_archive prep_bundle.tar "_bus_$BTAG" prep_part_; then
@@ -259,7 +291,27 @@ jobs:
           done
           [[ "$DL_OK" == 1 ]] || { v13_fail 'prep archive unavailable'; exit 1; }
           v13_check_marker prep_bundle.tar matrix_bundle
-          tar -xf prep_bundle.tar && rm -f prep_bundle.tar
+          v13_cp extract prep_bundle.tar matrix_bundle .
+          export V13_PREP_DIGEST=$(sha256sum prep_bundle.tar | cut -d ' ' -f1)
+          [[ "$V13_PREP_DIGEST" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          rm -f prep_bundle.tar
+
+          if [[ -n "$RESUME_TAG" ]]; then
+            if v13_archive_exists "shard_${{ matrix.shard }}.tar" "_bus_${BTAG}_s${{ matrix.shard }}"; then
+              v13_fetch_archive "shard_${{ matrix.shard }}.tar" "_bus_${BTAG}_s${{ matrix.shard }}" "sh${{ matrix.shard }}_part_"
+              v13_cp verify "shard_${{ matrix.shard }}.tar" "shard_out_${{ matrix.shard }}"
+              v13_check_marker "shard_${{ matrix.shard }}.tar" "shard_out_${{ matrix.shard }}"
+              rm -f "shard_${{ matrix.shard }}.tar"
+              echo "V13: compatible complete shard reused"
+              exit 0
+            else
+              rc=$?
+              [[ "$rc" == 1 ]] || { v13_fail 'shard checkpoint lookup inconclusive'; exit 1; }
+            fi
+          fi
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          python3 -c "from engine_v72.stage1_cinema import warmup_stage1_models; warmup_stage1_models()" >/dev/null 2>&1 || true
 
           OK=0
           set +e
@@ -276,11 +328,11 @@ jobs:
           fi
 
           v13_write_marker "shard_out_${{ matrix.shard }}"
-          tar -I "gzip -1" -cf "shard_${{ matrix.shard }}.tar" "shard_out_${{ matrix.shard }}"
+          v13_cp seal "shard_out_${{ matrix.shard }}" "shard_${{ matrix.shard }}.tar"
           SH_UP=0
           for r in 1 2 3 4 5 6; do
-            if gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$BTAG" -R "$PVT" --verify-tag --prerelease --title "Private Bus $BTAG" --notes "Encrypted private shard bus" 2>/dev/null; then
-              if gh release upload "$BTAG" "shard_${{ matrix.shard }}.tar" -R "$PVT" --clobber; then
+            if gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$BTAG" -R "$PVT" --verify-tag --prerelease --title "Private Bus $BTAG" --notes "Private V13 checkpoint bus" 2>/dev/null; then
+              if gh release upload "$BTAG" "shard_${{ matrix.shard }}.tar" -R "$PVT"; then
                 SH_UP=1; break
               fi
             fi
@@ -325,6 +377,7 @@ jobs:
         env:
           BTAG: ${{ needs.prep_master.outputs.bus_tag }}
           ENGINE_SHA: ${{ needs.prep_master.outputs.engine_sha }}
+          V13_CP_INPUT_HASH: ${{ needs.prep_master.outputs.input_hash }}
           RESUME_TAG: ${{ inputs.resume_tag }}
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -334,6 +387,8 @@ jobs:
           PVT="habiburmunshi314-eng/content-factory-cloud"
           source /dev/stdin <<< "$V13_SAFETY"
           v13_identity
+          v13_cp_bind
+          v13_cp resume
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
           if [ ! -f /extra_swap_10g ]; then
             sudo fallocate -l 10G /extra_swap_10g && sudo chmod 600 /extra_swap_10g && sudo mkswap /extra_swap_10g && sudo swapon /extra_swap_10g || true
@@ -344,12 +399,16 @@ jobs:
 
           v13_fetch_archive prep_bundle.tar "_bus_$BTAG" prep_part_
           v13_check_marker prep_bundle.tar matrix_bundle
-          tar -xf prep_bundle.tar && rm -f prep_bundle.tar
+          v13_cp extract prep_bundle.tar matrix_bundle .
+          export V13_PREP_DIGEST=$(sha256sum prep_bundle.tar | cut -d ' ' -f1)
+          [[ "$V13_PREP_DIGEST" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          rm -f prep_bundle.tar
 
           for k in 0 1 2 3; do
             v13_fetch_archive "shard_${k}.tar" "_bus_${BTAG}_s${k}" "sh${k}_part_"
             v13_check_marker "shard_${k}.tar" "shard_out_${k}"
-            tar -xf "shard_${k}.tar" -C all_shards && rm -f "shard_${k}.tar"
+            v13_cp extract "shard_${k}.tar" "shard_out_${k}" all_shards
+            rm -f "shard_${k}.tar"
           done
 
           python3 -u matrix_v85.py --mode merge --bundle-dir matrix_bundle --shards-root all_shards --shard-count 4 --out-dir output_v72 > /tmp/merge.log 2>&1 || { tail -n 35 /tmp/merge.log; exit 1; }
