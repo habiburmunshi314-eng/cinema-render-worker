@@ -44,7 +44,8 @@ defaults:
 
 # Trusted helpers; user inputs are passed as environment variables.
 env:
-  V13_FFMPEG_SHA256: ${{ vars.V13_FFMPEG_SHA256 }}
+  # Upstream GitHub release asset digest for the exact dated FFmpeg build.
+  V13_FFMPEG_SHA256: '9a931d80b6a1faf87e6f1d639f8828a2809786d89d23c7e7f381d81cd1dbefa1'
   V13_SAFETY: |
     v13_fail() { printf 'V13 safety: %s\n' "$1" >&2; return 1; }
     v13_tag_valid() { [[ "$1" =~ ^v13-matrix-[1-9][0-9]*-[1-9][0-9]*$ ]]; }
@@ -73,13 +74,25 @@ env:
       [[ "$remote" == "$(printf '%s\t%s' "$ENGINE_SHA" "$ref")" ]] || { v13_fail 'immutable tag conflict'; return 1; }
     }
     v13_fetch_archive() {
-      local asset=$1 branch=$2 prefix=$3 tmp
-      if gh release download "$BTAG" -R "$PVT" -p "$asset" --clobber 2>/dev/null; then return 0; fi
+      local asset=$1 branch=$2 prefix=$3 tmp entry name meta count=0
+      if [[ "${V13_FALLBACK_ONLY_ASSET:-}" != "$asset" ]] && gh release download "$BTAG" -R "$PVT" -p "$asset" --clobber 2>/dev/null; then return 0; fi
+      rm -f -- "$asset"
       tmp=$(mktemp -d) || return 1
-      if git fetch --no-tags --depth=1 origin "refs/heads/$branch" && git archive FETCH_HEAD | tar -x -C "$tmp" && cat "$tmp"/"$prefix"* > "$asset"; then
+      if ! git fetch --no-tags --depth=1 origin "refs/heads/$branch" || ! git ls-tree -z FETCH_HEAD > "$tmp/list"; then
+        rm -rf "$tmp"; return 1
+      fi
+      while IFS= read -r -d '' entry; do
+        name=${entry#*$'\t'}; meta=${entry%%$'\t'*}
+        [[ "$name" == "$prefix"* ]] || continue
+        if [[ ! "$name" =~ ^${prefix}[a-z]{2,}$ || ! "$meta" =~ ^100(644|755)\ blob\  ]] || ! git show "FETCH_HEAD:$name" >> "$tmp/archive"; then
+          rm -rf "$tmp"; return 1
+        fi
+        count=$((count+1))
+      done < "$tmp/list"
+      if [[ "$count" -gt 0 ]] && mv -- "$tmp/archive" "$asset"; then
         rm -rf "$tmp"; return 0
       fi
-      rm -rf "$tmp"; rm -f "$asset"; return 1
+      rm -rf "$tmp"; return 1
     }
     v13_cleanup_allowed() {
       [[ "$DELIVERY_OK" == 1 && -z "$RESUME_TAG" ]] && v13_tag_valid "$BTAG" && [[ "$BTAG" == "v13-matrix-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" ]]
@@ -98,12 +111,17 @@ env:
     # 0=present, 1=confirmed absent, 2=transport error or incomplete upload.
     v13_archive_exists() {
       local state remote
-      state=$(gh release view "$BTAG" -R "$PVT" --json assets | jq -er --arg name "$1" '[.assets[] | select(.name == $name)] | if length == 0 then "missing" elif length == 1 and .[0].state == "uploaded" then "present" else "invalid" end') || return 2
+      V13_FALLBACK_ONLY_ASSET=''
+      state=$(gh release view "$BTAG" -R "$PVT" --json assets | jq -er --arg name "$1" '[.assets[] | select(.name == $name)] | if length == 0 then "missing" elif length > 1 then "invalid" elif .[0].state == "uploaded" then "present" else "incomplete" end') || return 2
       [[ "$state" != invalid ]] || return 2
       [[ "$state" != present ]] || return 0
       remote=$(git ls-remote --refs origin "refs/heads/$2") || return 2
-      [[ -z "$remote" ]] || return 0
-      return 1
+      if [[ -n "$remote" ]]; then
+        if [[ "$state" == incomplete ]]; then V13_FALLBACK_ONLY_ASSET=$1; fi
+        return 0
+      fi
+      [[ "$state" == missing ]] && return 1
+      return 2
     }
     v13_qa() { python3 -m engine_v72.v13_final_qa "$@"; }
     v13_create_final_release() {
