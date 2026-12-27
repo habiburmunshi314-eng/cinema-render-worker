@@ -1,0 +1,50 @@
+name: Audit actual biology visual usage
+on:
+  push:
+    branches: [factory-biology-visual-audit-dec27]
+    paths: [.github/workflows/factory-biology-visual-audit-dec27.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: ${{ github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-biology-visual-audit-dec27' && github.event.head_commit.message == 'Audit actual visual usage from private completed shards' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read existing private receipts only
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PVT: habiburmunshi314-eng/content-factory-cloud
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          mkdir -p "$RUNNER_TEMP/bioaudit"; cd "$RUNNER_TEMP/bioaudit"
+          gh release download tmp-matrix-52085033110 -R "$PVT" --pattern 'shard_*.tar'
+          gh release download render-52085033110 -R "$PVT" --pattern Detective_V72_Render_52085033110.zip
+          python3 - <<'PY'
+          import tarfile,zipfile,json,pathlib,re,base64,subprocess,os,collections
+          def native(s):
+              return bool(re.search(r'Illustrative 3D reconstruction|Hypothetical illustration, not observation|Verified CC0 museum exhibit scan',str(s),re.I))
+          def evidence(s):
+              return bool(re.search(r'CC0.*(?:photo|photograph)|(?:photo|photograph).*CC0|supplementary.*CC0',str(s),re.I))
+          rows=[]
+          for path in sorted(pathlib.Path('.').glob('shard_*.tar')):
+              with tarfile.open(path,'r:*') as t:
+                  m=[m for m in t.getmembers() if re.fullmatch(r'shard_out_\d+/shard_\d+\.json',m.name)]
+                  assert len(m)==1
+                  data=json.load(t.extractfile(m[0]))
+                  credits=data.get('creds',[]); seo=data.get('seo_full',[])
+                  rows.append({'shard':path.stem,'cuts':data.get('shard_cuts_verified'),'credit_count':len(credits),'native_timed_credits':[c for c in credits if native(c)],'native_seo':[c for c in seo if native(c)],'cc0_evidence_seo':[c for c in seo if evidence(c)],'source_seo':seo,'phase_titles':[p.get('title') for p in data.get('bgm_events',[])]})
+          with zipfile.ZipFile('Detective_V72_Render_52085033110.zip') as z:
+              name=next(n for n in z.namelist() if n.endswith('_SEO_PACK.txt'))
+              txt=z.read(name).decode('utf-8','replace')
+          n=sum(len(r['native_timed_credits']) for r in rows)
+          se=sum(len(r['native_seo']) for r in rows)
+          ev=sum(len(r['cc0_evidence_seo']) for r in rows)
+          counts={'shards':len(rows),'cuts':sum(r['cuts'] or 0 for r in rows),'native_timed_credits':n,'native_seo_entries':se,'cc0_evidence_seo_entries':ev,'final_seo_native_lines':sum(native(x) for x in txt.splitlines()),'final_seo_cc0_photo_lines':sum(evidence(x) for x in txt.splitlines())}
+          report={'counts':counts,'shards':rows}
+          body={'message':'Private biology actual visual provenance audit','branch':'factory-biology-final-proof-dec27','content':base64.b64encode(json.dumps(report,ensure_ascii=False,indent=2).encode()).decode()}
+          r=subprocess.run(['gh','api','--method','PUT',f"repos/{os.environ['PVT']}/contents/diagnostics/biology-final-dec27/visual-usage.json",'--input','-'],input=json.dumps(body),text=True,capture_output=True)
+          assert r.returncode==0,'private receipt upload failed'
+          print('BIO_VISUAL_AUDIT='+json.dumps(counts))
+          PY
