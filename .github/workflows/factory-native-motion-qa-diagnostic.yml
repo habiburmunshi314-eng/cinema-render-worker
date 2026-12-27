@@ -1,0 +1,59 @@
+name: Diagnose exact native motion QA error
+on:
+  push:
+    branches: [factory-biology-root-cause-dec27]
+    paths: [.github/workflows/factory-native-motion-qa-diagnostic.yml]
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: ${{ github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-biology-root-cause-dec27' && github.event.head_commit.message == 'Diagnose native QA decoder error without source modifications' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: a899e81ed00c597d212930c66d92f5130d65b075
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Isolated five-frame reproduction
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PVT: habiburmunshi314-eng/content-factory-cloud
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          bash scripts/ci_fast_setup.sh >/dev/null 2>&1
+          pip install -q numpy requests Pillow opencv-python-headless json-repair
+          python - <<'PY'
+          import os,json,pathlib,subprocess,base64
+          from engine_v72 import factory_native_visuals as f
+          token=os.environ.pop('GH_TOKEN',None);f.bootstrap_existing_worker()
+          if token:os.environ['GH_TOKEN']=token
+          words=[dict(word=w,start=i*.5,end=i*.5+.45,probability=.99) for i,w in enumerate('A pendulum motion swings slowly.'.split())]
+          c=f.plan_exact({'entry_title':'Pendulum motion','voice_dur':3.,'narration_hindi':'A pendulum motion swings slowly.'},words)[0]
+          folder=pathlib.Path(os.environ['RUNNER_TEMP'])/'control'
+          info={'ffmpeg_version':subprocess.check_output(['ffmpeg','-version'],text=True).splitlines()[0],'runtime':os.getenv('FACTORY_NATIVE_VISUALS'),'selector':c['row']['id']}
+          try:
+              item=f.render_native(f._cue_record(c,99,0),5,folder)
+              info['original_check_pass']=True
+          except Exception as e:
+              info['original_check_pass']=False;info['original_error']=type(e).__name__+': '+str(e)
+          files=list(folder.glob('*.mp4'))
+          if files:
+              p=files[0];info['actual_5_frame_probe']=f._probe(p,5)
+              filt=r'select=eq(n\,0)+eq(n\,4),scale=64:36,format=gray'
+              for name,opts in [('original',[]),('encoder_threads_one',['-threads:v','1']),('filter_and_encoder_threads_one',['-filter_threads','1','-threads:v','1'])]:
+                  r=subprocess.run(['ffmpeg','-v','error','-i',str(p),'-vf',filt,'-vsync','0',*opts,'-f','rawvideo','-'],capture_output=True)
+                  n=64*36;a,b=r.stdout[:n],r.stdout[n:];motion=(sum(abs(x-y) for x,y in zip(a,b))/n) if len(r.stdout)==2*n else None
+                  info[name]={'rc':r.returncode,'bytes':len(r.stdout),'stderr':r.stderr.decode(errors='replace')[:1000],'motion_mad':motion,'passes_motion_gate':bool(motion and motion>.05 and min(max(a)-min(a),max(b)-min(b))>12)}
+              # confirm actual decode dimensions, not just process exit.
+          body={'message':'Private motion QA failure reproduction','branch':'factory-biology-final-proof-dec27','content':base64.b64encode(json.dumps(info,indent=2).encode()).decode()}
+          r=subprocess.run(['gh','api','--method','PUT','repos/'+os.environ['PVT']+'/contents/diagnostics/biology-final-dec27/motion-qa-root-cause.json','--input','-'],input=json.dumps(body),text=True,capture_output=True)
+          assert r.returncode==0
+          print('MOTION_PROBE='+str(info.get('actual_5_frame_probe'))+' ORIGINAL='+str(info['original_check_pass'])+' THREAD_1='+str(info.get('encoder_threads_one',{}).get('passes_motion_gate')))
+          PY
