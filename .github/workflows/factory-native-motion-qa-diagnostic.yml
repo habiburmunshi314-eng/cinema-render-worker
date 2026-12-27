@@ -47,13 +47,13 @@ jobs:
           if files:
               p=files[0];info['actual_5_frame_probe']=f._probe(p,5)
               filt=r'select=eq(n\,0)+eq(n\,4),scale=64:36,format=gray'
-              for name,opts in [('original',[]),('encoder_threads_one',['-threads:v','1']),('filter_and_encoder_threads_one',['-filter_threads','1','-threads:v','1'])]:
-                  r=subprocess.run(['ffmpeg','-v','error','-i',str(p),'-vf',filt,'-vsync','0',*opts,'-f','rawvideo','-'],capture_output=True)
+              for name,opts in [('original',[]),('encoder_threads_one',['-threads:v','1']),('filter_and_encoder_threads_one',['-filter_threads','1','-threads:v','1']),('modern_fps_mode',['-fps_mode','passthrough'])]:
+                  r=subprocess.run(['ffmpeg','-v','error','-i',str(p),'-vf',filt,*([] if name=='modern_fps_mode' else ['-vsync','0']),*opts,'-f','rawvideo','-'],capture_output=True)
                   n=64*36;a,b=r.stdout[:n],r.stdout[n:];motion=(sum(abs(x-y) for x,y in zip(a,b))/n) if len(r.stdout)==2*n else None
                   info[name]={'rc':r.returncode,'bytes':len(r.stdout),'stderr':r.stderr.decode(errors='replace')[:1000],'motion_mad':motion,'passes_motion_gate':bool(motion and motion>.05 and min(max(a)-min(a),max(b)-min(b))>12)}
               # confirm actual decode dimensions, not just process exit.
           body={'message':'Private motion QA failure reproduction','branch':'factory-biology-final-proof-dec27','content':base64.b64encode(json.dumps(info,indent=2).encode()).decode()}
-          r=subprocess.run(['gh','api','--method','PUT','repos/'+os.environ['PVT']+'/contents/diagnostics/biology-final-dec27/motion-qa-root-cause.json','--input','-'],input=json.dumps(body),text=True,capture_output=True)
+          r=subprocess.run(['gh','api','--method','PUT','repos/'+os.environ['PVT']+'/contents/diagnostics/biology-final-dec27/motion-qa-compatibility.json','--input','-'],input=json.dumps(body),text=True,capture_output=True)
           assert r.returncode==0
           print('MOTION_PROBE='+str(info.get('actual_5_frame_probe'))+' ORIGINAL='+str(info['original_check_pass'])+' THREAD_1='+str(info.get('encoder_threads_one',{}).get('passes_motion_gate')))
           PY
