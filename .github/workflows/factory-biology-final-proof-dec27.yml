@@ -22,6 +22,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/biology"
           cd "$RUNNER_TEMP/biology"
           gh release download render-52085033110 --repo "$PVT" --pattern Detective_V72_Render_52085033110.zip
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq ffmpeg >/dev/null
           python3 -m pip install -q Pillow
           python3 - <<'PY'
           import zipfile, pathlib, json, subprocess, math, os, base64, hashlib
