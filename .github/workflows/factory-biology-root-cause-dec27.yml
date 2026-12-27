@@ -1,0 +1,109 @@
+name: Diagnose native 3D selection on saved narration
+on:
+  push:
+    branches: [factory-biology-root-cause-dec27]
+    paths: [.github/workflows/factory-biology-root-cause-dec27.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: ${{ github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-biology-root-cause-dec27' && github.event.head_commit.message == 'Diagnose saved biology narration and known 3D control' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: a899e81ed00c597d212930c66d92f5130d65b075
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Diagnostic only; no generation or production changes
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PVT: habiburmunshi314-eng/content-factory-cloud
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = a899e81ed00c597d212930c66d92f5130d65b075
+          gh release download tmp-matrix-52085033110 -R "$PVT" -p prep_bundle.tar
+          tar -xf prep_bundle.tar
+          bash scripts/ci_fast_setup.sh >/dev/null 2>&1
+          python -m pip install -q numpy requests Pillow opencv-python-headless json-repair
+          # Exercise ordinary worker bootstrap; avoid creating another checkpoint release.
+          cat > "$RUNNER_TEMP/diagnose.py" <<'PY'
+          import os,json,re,pathlib,subprocess,hashlib,statistics,collections,base64,traceback
+          from engine_v72 import factory_native_visuals as f
+          from engine_v72 import ms50_timed_cues as t
+          report={'source':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'cases':[]}
+          token=os.environ.pop('GH_TOKEN',None)
+          f.bootstrap_existing_worker()
+          report['bootstrap_enabled']=os.getenv('FACTORY_NATIVE_VISUALS')=='1'
+          report['runtime']={k:bool(os.getenv(k)) for k in ['MS50_ASR_PYTHON','MS50_ASR_MODEL_DIR','CHROME_PATH']}
+          if token:os.environ['GH_TOKEN']=token
+          print('DIAG_RUNTIME='+str(int(report['bootstrap_enabled'])),flush=True)
+          st=json.loads(pathlib.Path('matrix_bundle/prep_state.json').read_text())
+          topic=st['script_data'].get('topic','')
+          names=['hydrothermal','osedax','untersee','halicephalobus','mephisto','movile']
+          report['verified_catalog_rows']=sum(r.get('qualification')=='LOCAL_MOTION_VERIFIED' for r in f.WINDOWS)
+          report['named_biology_catalog_rows']=[r['id'] for r in f.WINDOWS if any(x in (' '.join(map(str,[r.get('identity',''),r.get('spoken',''),r.get('subjects','')]))).lower() for x in names)]
+          print('DIAG_CATALOG_NAMED='+str(len(report['named_biology_catalog_rows'])),flush=True)
+          def duration(p):
+              return float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',str(p)]))
+          def short_error(e):
+              return type(e).__name__+': '+str(e)[:220]
+          for idx,ph in enumerate(st['phases']):
+              if ph.get('is_intro') or ph.get('is_outro'):continue
+              p=pathlib.Path(ph['wav_path']);q={'phase':idx,'title':ph.get('entry_title'),'wav_exists':p.is_file()}
+              report['cases'].append(q)
+              if not p.is_file():continue
+              d=duration(p);q['seconds']=d;q['wav_sha256']=hashlib.sha256(p.read_bytes()).hexdigest()
+              context=dict(ph,voice_dur=d,_factory_visual_topic=topic)
+              try:
+                  words=t.transcribe_final_wav(p)
+                  q['word_count']=len(words)
+                  q['expected_tokens']=len(t._tokens(ph.get('narration_hindi') or ''))
+                  wp=[x for x in words if t._tokens(x.get('word',''))]
+                  q['median_confidence']=statistics.median(x['probability'] for x in wp) if wp else 0
+                  q['max_internal_gap_s']=round(max([0]+[b['start']-a['end'] for a,b in zip(wp,wp[1:])]),3)
+                  q['start_s']=wp[0]['start'] if wp else None
+                  q['end_s']=wp[-1]['end'] if wp else None
+                  try:clean=t.validate_word_timeline(words,d,ph.get('narration_hindi'))
+                  except Exception as e:
+                      q['validation_error']=short_error(e);clean=None
+                  # Diagnostics on rejected audio are not usable render timings.
+                  raw_groups=list(f._groups(wp))
+                  q['raw_groups']=len(raw_groups)
+                  q['raw_regex_pair_count']=sum(1 for g in raw_groups for r in f.WINDOWS if r.get('qualification')=='LOCAL_MOTION_VERIFIED' and f._spoken_match_index(g,r['spoken']) is not None and any(f._identities(r,ph.get('entry_title',''),' '.join(w['word'] for w in g),g)))
+                  q['raw_authored_anchors']=sum(len(t.recognized_subject_cues(g)) for g in raw_groups)
+                  q['raw_exact_matches_without_source_check']=sum(f.match_group(context,g,verify=lambda *a:True) is not None for g in raw_groups)
+                  if clean is not None:
+                      matches=f._plan_valid_words(context,clean);q['valid_exact_matches']=len(matches)
+                      q['matches']=[{'id':x.get('row',{}).get('id',x.get('authored')), 'subject':x['subject'],'start':x['start'],'end':x['end']} for x in matches]
+                      a,b=f._protected_bounds(context,round(d*30))
+                      q['eligible_after_fx']=sum(a<=x['start']<x['end']<=b for x in matches)
+                  print('DIAG_PHASE='+str(idx)+':words='+str(q['word_count'])+':valid='+str(int(clean is not None))+':matches='+str(q.get('valid_exact_matches',0))+':raw='+str(q['raw_exact_matches_without_source_check']),flush=True)
+              except Exception as e:
+                  q['diagnostic_error']=short_error(e)
+                  print('DIAG_PHASE_ERROR='+str(idx)+':'+type(e).__name__,flush=True)
+          # Known matched control, only five actual silent frames. No speech generation.
+          try:
+              text='A pendulum motion swings slowly.'
+              words=[dict(word=w,start=i*.5,end=i*.5+.45,probability=.99) for i,w in enumerate(text.split())]
+              ph={'entry_title':'Pendulum motion','voice_dur':3.,'narration_hindi':text}
+              c=f.plan_exact(ph,words);assert len(c)==1
+              report['positive_control_selector']=c[0]['row']['id']
+              item=f.render_native(f._cue_record(c[0],99,0),5,pathlib.Path(os.environ['RUNNER_TEMP'])/'control')
+              report['positive_control_actual_5_frames']=bool(f._probe(item['path'],5) and f._motion(item['path'],5))
+          except Exception as e:
+              report['positive_control_error']=short_error(e);report['positive_control_actual_5_frames']=False
+          print('DIAG_CONTROL_RENDER='+str(int(report['positive_control_actual_5_frames'])),flush=True)
+          raw=json.dumps(report,ensure_ascii=False,indent=2).encode()
+          body={'message':'Private root cause replay of existing biology speech','branch':'factory-biology-final-proof-dec27','content':base64.b64encode(raw).decode()}
+          r=subprocess.run(['gh','api','--method','PUT','repos/'+os.environ['PVT']+'/contents/diagnostics/biology-final-dec27/root-cause.json','--input','-'],input=json.dumps(body),text=True,capture_output=True)
+          assert r.returncode==0,'private diagnostic upload failed'
+          PY
+          PYTHONPATH=. python "$RUNNER_TEMP/diagnose.py"
