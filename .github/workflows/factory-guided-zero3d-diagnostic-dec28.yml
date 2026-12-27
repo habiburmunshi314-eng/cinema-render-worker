@@ -1,0 +1,82 @@
+name: Diagnose saved narration cue matching
+on:
+  push:
+    branches: [factory-guided-zero3d-diagnostic-dec28]
+    paths: [.github/workflows/factory-guided-zero3d-diagnostic-dec28.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-guided-zero3d-diagnostic-dec28' && github.event.head_commit.message == 'Audit saved guided documentary cue matching' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: fb5767a645a5f3d884293c00969a577f79319fd0
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Audit existing audio and catalog without generation
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PVT: habiburmunshi314-eng/content-factory-cloud
+          PHASE: ${{ matrix.phase }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = fb5767a645a5f3d884293c00969a577f79319fd0
+          gh release download tmp-matrix-52167223275 -R "$PVT" -p prep_bundle.tar
+          tar -xf prep_bundle.tar
+          bash scripts/ci_fast_setup.sh >/dev/null 2>&1
+          python -m pip install -q numpy requests Pillow opencv-python-headless json-repair
+          cat > "$RUNNER_TEMP/audit.py" <<'PY'
+          import os,json,re,pathlib,subprocess,hashlib,collections,base64,time,statistics
+          from engine_v72 import factory_native_visuals as f
+          from engine_v72 import ms50_related_context as rc
+          from engine_v72 import ms50_hindi_semantics as h
+          from engine_v72 import ms50_timed_cues as t
+          token=os.environ.pop('GH_TOKEN')
+          f.bootstrap_existing_worker()
+          os.environ['GH_TOKEN']=token
+          assert os.getenv('FACTORY_NATIVE_VISUALS')=='1'
+          st=json.loads(pathlib.Path('matrix_bundle/prep_state.json').read_text())
+          idx=int(os.environ['PHASE']);ph=st['phases'][idx];topic=st['script_data']['topic']
+          p=pathlib.Path(ph['wav_path'])
+          assert p.is_file()
+          pf=f.preflight_priority_visuals(ph,idx,topic)
+          assert pf['ok'],str(pf['diagnostics'])
+          words=pf['words'];context=dict(ph,_factory_visual_topic=topic)
+          records=[]
+          for g in f._groups(words):
+              s=' '.join(w['word'] for w in g)
+              intent=f.infer_intent(h.normalized_text(ph.get('entry_title','')),s,h.normalized_text(' '.join((ph.get('entry_title',''),topic,ph.get('wiki_query','')))))
+              related_rows=[]
+              for pattern,domains,rid,purpose in rc.RULES:
+                  if re.search(pattern,s,re.I):
+                      row=next((r for r in f.WINDOWS if r.get('id')==rid),{})
+                      related_rows.append({'id':rid,'domain_ok':intent.domain in domains,'era_ok':intent.era in row.get('eras',()) or intent.era in ('unknown','timeless'),'verified':bool(row and f.verified_native_source(row,f.ROOT)),'assertions':row.get('assertions'),'excluded':bool(re.search(row.get('exclusions') or r'(?!)',s,re.I)),'title_excluded':bool(re.search(row.get('title_exclusions') or r'(?!)',ph.get('entry_title','')+' '+topic,re.I))})
+              exact_rows=[]
+              for row in f.WINDOWS:
+                  if f._spoken_match_index(g,row['spoken']) is not None:
+                      exact_rows.append({'id':row['id'],'identity':bool(tuple(f._identities(row,h.normalized_text(ph.get('entry_title','')),s,g))),'domain_ok':intent.domain in row.get('domains',()),'verified':f.verified_native_source(row,f.ROOT)})
+              records.append({'spoken':s,'start':g[0]['start'],'end':g[-1]['end'],'min_prob':min(w['probability'] for w in g),'domain':intent.domain,'era':intent.era,'negative':h.is_negated(s),'abstract':h.abstract_space_question(s,ph.get('entry_title'),topic),'related_patterns':related_rows,'exact_patterns':exact_rows,'exact_without_hash':bool(f.match_group(context,g,verify=lambda *args:True)),'related_without_hash':bool(rc.select_related_context(g,intent,ph.get('entry_title'),topic,verify=lambda *args:True))})
+          report={'phase':idx,'title':ph.get('entry_title'),'wiki_query':ph.get('wiki_query'),'topic':topic,'voice_dur':ph['voice_dur'],'wav_sha256':pf['wav_hash'],'diagnostics':pf['diagnostics'],'words':words,'groups':records,'known_verified_rows':sum(bool(f.verified_native_source(r,f.ROOT)) for r in f.WINDOWS),'all_rows':len(f.WINDOWS)}
+          print('DIAG_PHASE='+str(idx)+' WORDS='+str(len(words))+' GROUPS='+str(len(records))+' EXACT_PATTERNS='+str(sum(bool(g['exact_patterns']) for g in records))+' RELATED_PATTERNS='+str(sum(bool(g['related_patterns']) for g in records))+' VERIFIED_CATALOG='+str(report['known_verified_rows'])+' SELECTED='+str(len(pf['cues'])),flush=True)
+          body={'message':'Private saved speech diagnostic phase '+str(idx),'branch':'factory-guided-zero3d-diagnostic-private-dec28','content':base64.b64encode(json.dumps(report,ensure_ascii=False,indent=2).encode()).decode()}
+          endpoint='repos/'+os.environ['PVT']+'/contents/diagnostics/guided-dec28/phase-'+str(idx)+'.json'
+          for attempt in range(6):
+              r=subprocess.run(['gh','api','--method','PUT',endpoint,'--input','-'],input=json.dumps(body),text=True,capture_output=True)
+              if r.returncode==0:break
+              time.sleep(3+attempt*2)
+          else:raise RuntimeError('private diagnostic report upload failed')
+          PY
+          PYTHONPATH=. python "$RUNNER_TEMP/audit.py"
