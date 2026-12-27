@@ -284,7 +284,11 @@ jobs:
             tar -xf "shard_${k}.tar" -C all_shards && rm -f "shard_${k}.tar"
           done
 
-          python3 -u matrix_v85.py --mode merge --bundle-dir matrix_bundle --shards-root all_shards --shard-count 4 --out-dir output_v72 > /tmp/merge.log 2>&1 || { tail -n 35 /tmp/merge.log; exit 1; }
+          set -o pipefail
+          if ! python3 -u matrix_v85.py --mode merge --bundle-dir matrix_bundle --shards-root all_shards --shard-count 4 --out-dir output_v72 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/merge.log | awk '/^\[(VOICE_PROGRESS|FACTORY_PROGRESS|Visual preflight|3D_RENDER)\]/{print;fflush()}'; then
+            tail -n 35 /tmp/merge.log || true
+            exit 1
+          fi
 
           if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
             for sf in output_v72/*_SEO_PACK.txt output_v72/*_5_SHORTS_PACK.txt output_v72/*_thumbnail.jpg output_v72/*_Short_*.mp4; do
