@@ -1,0 +1,125 @@
+name: Visual-only repair of existing documentary
+on:
+  push:
+    branches: [factory-guided-visual-repair-run-dec28]
+    paths: [.github/workflows/factory-guided-visual-repair-run-dec28.yml]
+permissions:
+  contents: read
+env:
+  PVT: habiburmunshi314-eng/content-factory-cloud
+  SOURCE: '49b1ff68955c579017621312ef0ed5dad72642f3'
+  ORIGINAL_BUS: tmp-matrix-52167223275
+  ORIGINAL_RELEASE: render-52167223275
+  REPAIR_BUS: repair-bus-${{ github.run_id }}
+concurrency:
+  group: guided-visual-repair-dec28
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-guided-visual-repair-run-dec28' && github.event.head_commit.message == 'Repair existing documentary visuals without voice generation' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Verify private preserved input and create unique private repair bus
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          gh release view "$ORIGINAL_BUS" -R "$PVT" --json assets --jq '.assets[].name' | grep -Fx prep_bundle.tar
+          for k in 0 1 2 3; do gh release view "$ORIGINAL_BUS" -R "$PVT" --json assets --jq '.assets[].name' | grep -Fx "shard_$k.tar"; done
+          gh release view "$ORIGINAL_RELEASE" -R "$PVT" --json assets --jq '.assets[].name' | grep -Fx Detective_V72_Render_52167223275.zip
+          gh release view "$REPAIR_BUS" -R "$PVT" >/dev/null 2>&1 || gh release create "$REPAIR_BUS" -R "$PVT" --target "$SOURCE" --prerelease --title "Private visual repair bus" --notes "Original source audio and video retained; no voice generation"
+          echo REPAIR_PRESERVED_INPUTS=PASS
+  render_only:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: '49b1ff68955c579017621312ef0ed5dad72642f3'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Reuse existing visuals and render only repaired silent 3D intervals
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          SHARD: ${{ matrix.shard }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          gh release download "$ORIGINAL_BUS" -R "$PVT" -p prep_bundle.tar -p "shard_$SHARD.tar"
+          tar -xf prep_bundle.tar
+          mkdir -p old_shard diagnostics_repair repaired
+          tar -xf "shard_$SHARD.tar" -C old_shard
+          for i in 1 2 3 4 5; do gh api "repos/$PVT/contents/diagnostics/guided-dec28/phase-$i.json?ref=factory-guided-zero3d-diagnostic-private-dec28" --jq .content | base64 -d > "diagnostics_repair/phase-$i.json"; done
+          bash scripts/ci_fast_setup.sh >/dev/null 2>&1
+          python -m pip install -q numpy requests Pillow opencv-python-headless json-repair
+          if [ "$SHARD" != 0 ]; then
+            source scripts/factory_native_setup.sh
+            test "$FACTORY_NATIVE_VISUALS" = 1
+          fi
+          PYTHONPATH=. python -u scripts/repair_saved_guided_visuals.py shard --k "$SHARD" --old old_shard --diagnostics diagnostics_repair --prep matrix_bundle --out repaired
+          tar -I "gzip -1" -cf "repaired_shard_$SHARD.tar" repaired
+          for i in 1 2 3 4 5; do
+            if gh release upload "$REPAIR_BUS" "repaired_shard_$SHARD.tar" -R "$PVT" --clobber; then exit 0; fi
+            sleep $((i*4))
+          done
+          exit 1
+  merge_same_audio:
+    needs: [prepare, render_only]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: '49b1ff68955c579017621312ef0ed5dad72642f3'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify measured final 3D share and identical encoded audio
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          bash scripts/ci_fast_setup.sh >/dev/null 2>&1
+          python -m pip install -q numpy requests Pillow opencv-python-headless json-repair
+          mkdir -p repaired_all original_output new_output
+          gh release download "$ORIGINAL_RELEASE" -R "$PVT" -p Detective_V72_Render_52167223275.zip
+          python -m zipfile -e Detective_V72_Render_52167223275.zip original_output
+          for k in 0 1 2 3; do
+            gh release download "$REPAIR_BUS" -R "$PVT" -p "repaired_shard_$k.tar"
+            mkdir -p "repaired_all/$k"; tar -xf "repaired_shard_$k.tar" -C "repaired_all/$k"
+          done
+          PYTHONPATH=. python -u scripts/repair_saved_guided_visuals.py merge --old original_output --shards repaired_all --out new_output
+          ZNAME="Detective_V72_Render_${{ github.run_id }}_REPAIR.zip"
+          python -c "import os,glob,zipfile; z=zipfile.ZipFile('$ZNAME','w',zipfile.ZIP_STORED); [z.write(p,os.path.basename(p)) for p in sorted(glob.glob('new_output/*')) if os.path.isfile(p)]; z.close()"
+          RTAG="render-guided-repair-${{ github.run_id }}"
+          gh release view "$RTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$RTAG" -R "$PVT" --target "$SOURCE" --title "Visual-only repaired documentary" --notes "Same original voice and audio stream; original video preserved"
+          OK=0
+          for i in 1 2 3 4 5; do
+            if gh release upload "$RTAG" "$ZNAME" -R "$PVT" --clobber; then OK=1; break; fi
+            sleep $((i*4))
+          done
+          test "$OK" = 1
+          gh release view "$RTAG" -R "$PVT" --json assets --jq '.assets[].name' | grep -Fx "$ZNAME"
+          echo "REPAIR_FINAL_PRIVATE_RELEASE=$RTAG"
