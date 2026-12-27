@@ -1,0 +1,68 @@
+name: Verify private biology video
+on:
+  push:
+    branches: [factory-biology-final-proof-dec27]
+    paths: [.github/workflows/factory-biology-final-proof-dec27.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: ${{ github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-biology-final-proof-dec27' && github.event.head_commit.message == 'Verify private biology video without rerender' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Private video validation and contact sheet
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PVT: habiburmunshi314-eng/content-factory-cloud
+          BRANCH: factory-biology-final-proof-dec27
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          mkdir -p "$RUNNER_TEMP/biology"
+          cd "$RUNNER_TEMP/biology"
+          gh release download render-52085033110 --repo "$PVT" --pattern Detective_V72_Render_52085033110.zip
+          python3 -m pip install -q Pillow
+          python3 - <<'PY'
+          import zipfile, pathlib, json, subprocess, math, os, base64, hashlib
+          from PIL import Image, ImageDraw
+          z=zipfile.ZipFile('Detective_V72_Render_52085033110.zip')
+          entries=[x for x in z.infolist() if not x.is_dir()]
+          names=[x.filename for x in entries]
+          vids=[x for x in entries if x.filename.lower().endswith('.mp4')]
+          assert vids,'no mp4'
+          m=max(vids,key=lambda i:i.file_size)
+          assert m.file_size < 1500*1024*1024
+          with z.open(m) as i,open('video.mp4','wb') as o:
+              import shutil
+              shutil.copyfileobj(i,o)
+          p=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json','video.mp4']))
+          v=next(s for s in p['streams'] if s['codec_type']=='video')
+          a=next(s for s in p['streams'] if s['codec_type']=='audio')
+          d=float(p['format']['duration'])
+          assert d>60 and v['width']>=1280 and v['height']>=720
+          assert abs(float(v.get('duration',d))-float(a.get('duration',d)))<2
+          samples=[]
+          for i in range(24):
+              t=d*(i+0.5)/24
+              f=f'frame{i:02d}.jpg'
+              subprocess.run(['ffmpeg','-v','error','-ss',str(t),'-i','video.mp4','-frames:v','1','-vf','scale=480:-2','-q:v','3',f],check=True)
+              samples.append((t,f))
+          sheet=Image.new('RGB',(480*3,290*8),(18,18,18))
+          draw=ImageDraw.Draw(sheet)
+          for i,(t,f) in enumerate(samples):
+              x=i%3*480;y=i//3*290
+              im=Image.open(f).convert('RGB')
+              sheet.paste(im,(x,y))
+              draw.text((x+8,y+272),f'{int(t)//60:02}:{int(t)%60:02}',fill='white')
+          sheet.save('contact.jpg',quality=84)
+          report={'duration_s':d,'width':v['width'],'height':v['height'],'fps':v['avg_frame_rate'],'audio_codec':a['codec_name'],'video_codec':v['codec_name'],'video_duration':v.get('duration'),'audio_duration':a.get('duration'),'zip_entries':names,'mp4_entry':m.filename,'mp4_bytes':m.file_size,'contact_samples':24}
+          pathlib.Path('report.json').write_text(json.dumps(report,indent=2))
+          for f in ['report.json','contact.jpg']:
+              body={'message':'Private final video proof','branch':os.environ['BRANCH'],'content':base64.b64encode(pathlib.Path(f).read_bytes()).decode()}
+              r=subprocess.run(['gh','api','--method','PUT',f"repos/{os.environ['PVT']}/contents/diagnostics/biology-final-dec27/{f}",'--input','-'],input=json.dumps(body),text=True,capture_output=True)
+              assert r.returncode==0,'private proof upload failed'
+          print(f"BIO_FINAL_VIDEO={d:.3f}:{v['width']}x{v['height']}:{v['avg_frame_rate']}")
+          print('BIO_FINAL_AUDIO=1')
+          print('BIO_FINAL_CONTACT=24')
+          PY
