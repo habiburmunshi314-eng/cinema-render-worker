@@ -1,0 +1,71 @@
+name: Check only saved voice segment
+on:
+  push:
+    branches: [factory-clear-doc-phase5-audio-check-dec28]
+    paths: [.github/workflows/factory-clear-doc-phase5-audio-check-dec28.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-clear-doc-phase5-audio-check-dec28' && github.event.head_commit.message == 'Inspect saved Wheeler speech intervals' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: '211081c70b19897a24adb19d82f157d6ecf8196c'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check actual audio at missed time, no generation
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PVT: habiburmunshi314-eng/content-factory-cloud
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          gh release download tmp-matrix-52238499001 -R "$PVT" -p prep_bundle.tar
+          tar -xf prep_bundle.tar
+          bash scripts/ci_fast_setup.sh >/dev/null 2>&1
+          pip install -q numpy
+          root="$RUNNER_TEMP/targeted-asr"
+          python3 -m venv "$root/asr"
+          "$root/asr/bin/python" -m pip install -q -r scripts/ms50_asr_requirements.txt
+          "$root/asr/bin/python" -m scripts.ms50_prepare_local_asr "$root/asr-model" >/dev/null
+          export MS50_ASR_PYTHON="$root/asr/bin/python" MS50_ASR_MODEL_DIR="$root/asr-model" MS50_ASR_LANGUAGE=hi
+          python - <<'PY'
+          import os,json,base64,subprocess,pathlib,hashlib,numpy as np,time
+          from engine_v72 import ms50_timed_cues as t
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          ph=json.loads(pathlib.Path('matrix_bundle/prep_state.json').read_text())['phases'][5]
+          src=pathlib.Path(ph['wav_path'])
+          blocks=[]
+          for k,(start,end) in enumerate(((52.7,61.4),(80.8,85.3),(92.2,98.4))):
+              excerpt=root/f'phase5-excerpt-{k}.wav'
+              subprocess.run(['ffmpeg','-y','-v','error','-i',str(src),'-ss',str(start),'-to',str(end),'-ar','16000','-ac','1','-c:a','pcm_s16le',str(excerpt)],check=True)
+              samples=np.frombuffer(subprocess.check_output(['ffmpeg','-v','error','-i',str(excerpt),'-f','f32le','-']),dtype=np.float32)
+              stats=[]
+              for j in range(0,len(samples),8000):
+                  s=samples[j:j+8000];stats.append({'start':start+j/16000,'rms':float(np.sqrt(np.mean(s*s))),'peak':float(np.max(np.abs(s)))})
+              decodes={}
+              for profile in ('whole','window6_disjoint','window8'):
+                  try:
+                      rows=t.transcribe_final_wav(excerpt,profile=profile)
+                      decodes[profile]=[dict(w,start=w['start']+start,end=w['end']+start) for w in rows]
+                  except Exception as e:decodes[profile]={'error':type(e).__name__}
+              blocks.append({'range':[start,end],'rms':stats,'decodes':decodes})
+          report={'wav_sha256':hashlib.sha256(src.read_bytes()).hexdigest(),'phase':5,'blocks':blocks}
+          files={'phase5-targeted.json':json.dumps(report,ensure_ascii=False,indent=2).encode()}
+          for fn,data in files.items():
+              body={'message':'Private saved segment acoustic diagnostic','branch':'factory-clear-doc-audio-diagnostic-private-dec28','content':base64.b64encode(data).decode()}
+              endpoint='repos/'+os.environ['PVT']+'/contents/diagnostics/clear-dec28/'+fn
+              for i in range(6):
+                  ret=subprocess.run(['gh','api','--method','PUT',endpoint,'--input','-'],input=json.dumps(body),text=True,capture_output=True)
+                  if ret.returncode==0:break
+                  time.sleep(3+2*i)
+              else:raise RuntimeError('private targeted diagnostic upload failed')
+          print('PHASE5_SAVED_SEGMENT_CHECK_COMPLETE',flush=True)
+          PY
