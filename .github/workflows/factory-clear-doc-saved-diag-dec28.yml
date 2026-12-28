@@ -1,0 +1,103 @@
+name: Diagnose preserved clear documentary audio
+on:
+  push:
+    branches: [factory-clear-doc-saved-diag-dec28]
+    paths: [.github/workflows/factory-clear-doc-saved-diag-dec28.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-clear-doc-saved-diag-dec28' && github.event.head_commit.message == 'Audit saved clear documentary audio without regeneration' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [0, 1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: '211081c70b19897a24adb19d82f157d6ecf8196c'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Audit actual preserved narration; no generation
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PVT: habiburmunshi314-eng/content-factory-cloud
+          PHASE: ${{ matrix.phase }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = 211081c70b19897a24adb19d82f157d6ecf8196c
+          gh release download tmp-matrix-52238499001 -R "$PVT" -p prep_bundle.tar
+          tar -xf prep_bundle.tar
+          if [ "$PHASE" = 0 ]; then
+            gh release download tmp-matrix-52238499001 -R "$PVT" -p clear_qc.log
+            python - <<'PY'
+          import os,base64,json,subprocess,pathlib
+          d=pathlib.Path('clear_qc.log').read_bytes()
+          body={'message':'Private preserved QC error log','branch':'factory-clear-doc-audio-diagnostic-private-dec28','content':base64.b64encode(d).decode()}
+          subprocess.run(['gh','api','--method','PUT','repos/'+os.environ['PVT']+'/contents/diagnostics/clear-dec28/old-qc-log.txt','--input','-'],input=json.dumps(body),text=True,stdout=subprocess.DEVNULL,check=True)
+          print('SAVED_QC_LOG_COPIED_PRIVATE=1')
+          PY
+          fi
+          if [ ! -f "matrix_bundle/clear_voice_qc/phase-$PHASE.json" ]; then
+            bash scripts/ci_fast_setup.sh >/dev/null 2>&1
+            python -m pip install -q numpy requests Pillow opencv-python-headless json-repair
+            OLD_TOKEN="$GH_TOKEN"; unset GH_TOKEN
+            source scripts/factory_native_setup.sh
+            export GH_TOKEN="$OLD_TOKEN"; unset OLD_TOKEN
+            test "$FACTORY_NATIVE_VISUALS" = 1
+          fi
+          cat > "$RUNNER_TEMP/audit_clear.py" <<'PY'
+          import os,json,re,pathlib,subprocess,hashlib,base64,time,wave
+          from engine_v72 import ms50_timed_cues as t
+          st=json.loads(pathlib.Path('matrix_bundle/prep_state.json').read_text())
+          idx=int(os.environ['PHASE']);ph=st['phases'][idx]
+          p=pathlib.Path(ph['wav_path'])
+          with wave.open(str(p),'rb') as f: dur=f.getnframes()/f.getframerate()
+          sha=hashlib.sha256(p.read_bytes()).hexdigest()
+          expected=ph['narration_hindi']; exp=len(expected.split())
+          cached=pathlib.Path(f'matrix_bundle/clear_voice_qc/phase-{idx}.json')
+          report={'phase':idx,'title':ph['entry_title'],'duration':dur,'wav_sha256':sha,'voice_engine':ph.get('voice_engine'),'expected_count':exp,'attempts':[]}
+          words=None
+          if cached.is_file():
+              x=json.loads(cached.read_text())
+              assert x['sha256']==sha
+              words=t.validate_word_timeline(x['words'],dur,expected)
+              report['profile']='previous_validated_cache'
+          else:
+              raw_best=[]
+              for profile in ('window12','window8','window6_disjoint','whole'):
+                  try:
+                      raw=t.transcribe_final_wav(p,profile=profile)
+                      if len(raw)>len(raw_best):raw_best=raw
+                      repeats=sum(bool(re.search(r'(.)\1{12,}',str(w.get('word','')))) for w in raw)
+                      # Never present a corrupted timestamp as valid. Retry alternative
+                      # real measured windows and keep the invalid attempt privately.
+                      if repeats:raise t.CueError('Repeated ASR character artifact')
+                      clean=t.validate_word_timeline(raw,dur,expected)
+                      if len(clean)<exp*.58:raise t.CueError('Recognized word count too low')
+                      words=clean;report['profile']=profile;break
+                  except Exception as e:
+                      report['attempts'].append({'profile':profile,'type':type(e).__name__,'reason':str(e)[:180]})
+                      print(f'CLEAR_DIAG phase={idx} profile={profile} retry_type={type(e).__name__}',flush=True)
+              if words is None:report['raw_words_for_diagnosis_only']=raw_best
+          report['status']='pass' if words is not None else 'hold'
+          if words is not None:report['words']=words
+          report['recognized_count']=len(words or [])
+          print(f'CLEAR_DIAG_PHASE={idx} STATUS={report["status"]} DURATION={dur:.2f} EXPECTED={exp} RECOGNIZED={len(words or [])} PROFILE={report.get("profile","none")}',flush=True)
+          body={'message':'Private actual saved speech diagnostic phase '+str(idx),'branch':'factory-clear-doc-audio-diagnostic-private-dec28','content':base64.b64encode(json.dumps(report,ensure_ascii=False,indent=2).encode()).decode()}
+          endpoint='repos/'+os.environ['PVT']+'/contents/diagnostics/clear-dec28/phase-'+str(idx)+'.json'
+          for n in range(6):
+              r=subprocess.run(['gh','api','--method','PUT',endpoint,'--input','-'],input=json.dumps(body),text=True,capture_output=True)
+              if r.returncode==0:break
+              time.sleep(3+n*2)
+          else:raise RuntimeError('private phase report upload failed')
+          PY
+          PYTHONPATH=. python "$RUNNER_TEMP/audit_clear.py"
