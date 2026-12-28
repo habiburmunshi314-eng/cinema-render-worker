@@ -1,0 +1,84 @@
+name: Discovery visual diagnosis (saved audio only)
+on:
+  push:
+    branches: [discovery-zero-native-diagnosis-dec29]
+    paths: [".github/workflows/discovery-zero-native-diagnosis-dec29.yml"]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/discovery-zero-native-diagnosis-dec29' && github.event.head_commit.message == 'Diagnose zero native coverage from saved voice' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: '25602ed2760f9b63faff75375851c3207fabe1ed'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Inspect original checkpoint and real alignment
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          PVT=habiburmunshi314-eng/content-factory-cloud
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = 25602ed2760f9b63faff75375851c3207fabe1ed
+          gh release download tmp-matrix-52391059299 -R "$PVT" -p prep_bundle.tar --clobber >/dev/null
+          tar -xf prep_bundle.tar
+          rm prep_bundle.tar
+          mkdir -p diagnostic_private
+          for i in 0 1 2 3; do
+            if gh release download tmp-matrix-52391059299 -R "$PVT" -p "shard_$i.tar" --clobber >/dev/null 2>&1; then
+              tar -xOf "shard_$i.tar" "shard_out_$i/shard_$i.json" > "diagnostic_private/shard_$i.json" || true
+              rm -f "shard_$i.tar"
+            fi
+          done
+          bash scripts/ci_fast_setup.sh >/dev/null
+          pip install -q --disable-pip-version-check requests numpy
+          source scripts/factory_native_setup.sh
+          test "$FACTORY_NATIVE_VISUALS" = 1
+          cat > /tmp/diagnose.py <<'PY'
+          import json, pathlib, wave, hashlib, collections
+          from engine_v72.factory_native_visuals import preflight_priority_visuals, ROOT, WINDOWS, verified_native_source, _groups
+          from engine_v72.ms50_visual_intent import infer_intent
+          from engine_v72.ms50_hindi_semantics import normalized_text
+          state=json.loads(pathlib.Path('matrix_bundle/prep_state.json').read_text())
+          topic=state['script_data']['topic']
+          from pathlib import Path
+          report={'source':'25602ed2760f9b63faff75375851c3207fabe1ed','run':52391059299,'phases':[],'shards':[]}
+          verified=[r['id'] for r in WINDOWS if verified_native_source(r,ROOT)]
+          report['verified_rows']=verified
+          print('DIAG_NATIVE_HASHES',len(verified),flush=True)
+          for f in sorted(Path('diagnostic_private').glob('shard_*.json')):
+              try:
+                  s=json.loads(f.read_text())
+                  d=s.get('factory_visual_diagnostics',[])
+                  report['shards'].append({'file':f.name,'diagnostics':d,'coverage':s.get('factory_actual_visual_coverage')})
+                  print('DIAG_SHARD',f.stem,'stock_rendered',sum(x.get('stockcake_rendered',0) for x in d),'stock_attempted',sum(x.get('stockcake_attempts',0) for x in d),'mantissa',sum(x.get('mantissa_rendered',0) for x in d),'native',sum(x.get('rendered',0) for x in d),flush=True)
+              except (ValueError,OSError): pass
+          for i,ph in enumerate(state['phases']):
+              if ph.get('is_intro') or ph.get('is_outro'): continue
+              w=Path(ph['wav_path'])
+              with wave.open(str(w),'rb') as f: ph['voice_dur']=f.getnframes()/f.getframerate()
+              pf=preflight_priority_visuals(ph,i,topic)
+              d=pf.get('diagnostics',{})
+              p={'phase':i,'title':ph.get('entry_title'),'wiki_query':ph.get('wiki_query'),'visual_queries':ph.get('visual_queries'),'audio_sha256':hashlib.sha256(w.read_bytes()).hexdigest(),'voice_dur':ph['voice_dur'],'diagnostic':d,'words':pf.get('words',[])}
+              report['phases'].append(p)
+              print('DIAG_PHASE',i,'ok',pf.get('ok',False),'words',len(p['words']),'matches',d.get('matches',0),'reason',d.get('reason'),flush=True)
+          Path('diagnostic_private/report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+          PY
+          PYTHONPATH=. python3 -u /tmp/diagnose.py 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | awk '/^DIAG_|^\[Visual preflight\]/{print;fflush()}'
+          test -s diagnostic_private/report.json
+          git config user.name DetectiveBot
+          git config user.email bot@unknowndetective.org
+          git checkout -b diagnostic-discovery-zero-native-dec29
+          git add -f diagnostic_private/report.json
+          git commit -qm 'Private visual diagnosis from saved audio [skip ci]'
+          git push -q origin HEAD:refs/heads/diagnostic-discovery-zero-native-dec29
+          echo DIAG_PRIVATE_REPORT_SAVED=1
