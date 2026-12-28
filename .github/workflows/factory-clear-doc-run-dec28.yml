@@ -1,0 +1,318 @@
+name: Clear Science Documentary - Original Factory Render
+on:
+  push:
+    branches: ["factory-clear-doc-run-dec28"]
+    paths: [".github/workflows/factory-clear-doc-run-dec28.yml"]
+permissions:
+  contents: read
+env:
+  FACTORY_SOURCE: '85c7c6371d2cfe8f4f0b48985c86a963aad0a70b'
+  FORMAT_TYPE: '2'
+  DURATION_MODE: '3'
+concurrency:
+  group: original-factory-clear-doc-dec28
+  cancel-in-progress: false
+jobs:
+  prep_master:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-clear-doc-run-dec28' && github.event.head_commit.message == 'Run clear science documentary with locked narration' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      bus_tag: ${{ steps.bus.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: '85c7c6371d2cfe8f4f0b48985c86a963aad0a70b'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-cf-pip-v102
+      - name: Prep Script & Voices (HTTP-500 Immune + Git-Branch Failover Bus)
+        id: bus
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKENS_POOL: ${{ secrets.HF_TOKENS_POOL }}
+          HF_ACTIVE_ROUTE: ${{ secrets.HF_ACTIVE_ROUTE }}
+          CF_WORKERS_POOL: ${{ secrets.CF_WORKERS_POOL }}
+        run: |
+          set -e
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "$FACTORY_SOURCE"
+          BTAG="tmp-matrix-${{ github.run_id }}"
+          echo "tag=$BTAG" >> "$GITHUB_OUTPUT"
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          mkdir -p matrix_bundle
+          # Pinned one-off brief and writer guard live only in the private repo.
+          set -o pipefail
+          echo "GUIDED_PREP_STARTED=1"
+          set +e
+          PYTHONPATH=. timeout 48m python3 -u scripts/clear_documentary_dec28.py prep 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/private_prep.log | awk '/^GUIDED_|^\[(VOICE_PROGRESS|FACTORY_PROGRESS)\]/{print;fflush()}'
+          P_RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$P_RC" != "0" ]; then
+            echo "FACTORY_TEST_PREP_FAILED=$P_RC"
+            if grep -q 'GUIDED_DOC_.*GUARD' /tmp/private_prep.log; then echo "GUIDED_DOC_VALIDATION_FAILED=1"; fi
+            sed -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/private_prep.log > /tmp/private-prep-diagnostic.log
+            gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$BTAG" -R "$PVT" --target "$FACTORY_SOURCE" --prerelease --title "Private Factory prep diagnostic" --notes "Redacted, private test diagnostic" >/dev/null
+            gh release upload "$BTAG" /tmp/private-prep-diagnostic.log -R "$PVT" --clobber >/dev/null || true
+            # Retain existing script / any produced WAVs privately; never regenerate blindly.
+            if [ -f matrix_bundle/checked_script.json ] || find matrix_bundle/audio -type f -name '*.wav' -print -quit 2>/dev/null | grep -q .; then
+              gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$BTAG" -R "$PVT" --target "$FACTORY_SOURCE" --prerelease --title "Private partial Factory prep" --notes "Retained existing work" >/dev/null
+              tar -I "gzip -1" -cf partial_prep.tar matrix_bundle
+              gh release upload "$BTAG" partial_prep.tar -R "$PVT" --clobber >/dev/null || true
+            fi
+            exit "$P_RC"
+          fi
+
+          # Audit the final, actual voice and plan 3D before any visual provider/render.
+          # Retain this exact prepared bundle, even if the quality gate does not pass.
+          source scripts/factory_native_setup.sh
+          set +e
+          PYTHONPATH=. python3 -u scripts/clear_documentary_dec28.py qc 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/clear_qc.log | awk '/^GUIDED_|^\[Visual preflight\]/{print;fflush()}'
+          Q_RC=${PIPESTATUS[0]}
+          set -e
+
+          tar -I "gzip -1" -cf prep_bundle.tar matrix_bundle
+
+          REL_OK=0
+          git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
+          sleep 2
+          for r in 1 2 3 4 5 6; do
+            if gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$BTAG" -R "$PVT" --target "$FACTORY_SOURCE" --prerelease --title "Private Bus $BTAG" --notes "Encrypted private shard bus"; then
+              REL_OK=1; break
+            fi
+            echo "⚠️ GitHub Releases API 500/blip (attempt $r/6), retrying in $((r*4))s..."
+            sleep $((r*4))
+          done
+          UP_OK=0
+          if [ "$REL_OK" = "1" ]; then
+            for r in 1 2 3 4 5 6; do
+              if gh release upload "$BTAG" prep_bundle.tar -R "$PVT" --clobber; then
+                UP_OK=1; break
+              fi
+              sleep $((r*4))
+            done
+          fi
+
+          if [ "$UP_OK" != "1" ]; then
+            echo "🛡️ Activating Private Git-Branch Failover Bus (_bus_$BTAG)..."
+            BDIR=$(mktemp -d)
+            split -b 42M prep_bundle.tar "$BDIR/prep_part_"
+            (
+              cd "$BDIR"
+              git init -q
+              git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
+              git checkout -q -b "_bus_$BTAG"
+              git add prep_part_*
+              git commit -q -m "Private bus $BTAG"
+              git push -f "https://x-access-token:${GH_TOKEN}@github.com/${PVT}.git" "_bus_$BTAG"
+            )
+            rm -rf "$BDIR"
+          fi
+          echo "FACTORY_TEST_PREP_PRIVATE_CHECKPOINT=1"
+          if [ "$Q_RC" != "0" ]; then
+            gh release upload "$BTAG" /tmp/clear_qc.log -R "$PVT" --clobber >/dev/null || true
+            echo "GUIDED_CLEAR_QC_GATE_FAILED=$Q_RC SAVED_VOICE_CHECKPOINT=$BTAG"
+            exit "$Q_RC"
+          fi
+          rm -rf matrix_bundle prep_bundle.tar /tmp/private_prep.log /tmp/clear_qc.log
+
+  render_shard:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-clear-doc-run-dec28' && github.event.head_commit.message == 'Run clear science documentary with locked narration' }}
+    needs: prep_master
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: '85c7c6371d2cfe8f4f0b48985c86a963aad0a70b'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-cf-pip-v102
+      - name: Render Parallel Shard ${{ matrix.shard }}/4
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKENS_POOL: ${{ secrets.HF_TOKENS_POOL }}
+          HF_ACTIVE_ROUTE: ${{ secrets.HF_ACTIVE_ROUTE }}
+          CF_WORKERS_POOL: ${{ secrets.CF_WORKERS_POOL }}
+        run: |
+          set -e
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "$FACTORY_SOURCE"
+          BTAG="${{ needs.prep_master.outputs.bus_tag }}"
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          python3 -c "from engine_v72.stage1_cinema import warmup_stage1_models; warmup_stage1_models()" >/dev/null 2>&1 || true
+
+          DL_OK=0
+          for r in 1 2 3 4; do
+            if gh release download "$BTAG" -R "$PVT" -p "prep_bundle.tar" --clobber 2>/dev/null; then
+              DL_OK=1; break
+            fi
+            sleep 4
+          done
+          if [ "$DL_OK" != "1" ]; then
+            BDIR=$(mktemp -d)
+            git clone -q --depth 1 --branch "_bus_$BTAG" "https://x-access-token:${GH_TOKEN}@github.com/${PVT}.git" "$BDIR"
+            cat "$BDIR"/prep_part_* > prep_bundle.tar
+            rm -rf "$BDIR"
+          fi
+          tar -xf prep_bundle.tar && rm -f prep_bundle.tar
+
+          export FACTORY_VISUAL_RESUME_TAG="$BTAG"
+          source scripts/factory_native_setup.sh
+
+          OK=0
+          for ATT in 1; do
+            set -o pipefail
+            if PYTHONPATH=. python3 -u scripts/clear_documentary_dec28.py shard "${{ matrix.shard }}" 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/shard.log | awk '/^\[(Visual preflight|3D_RENDER|FACTORY_PROGRESS|VOICE_PROGRESS)\]/{print;fflush()}'; then
+              OK=1; break
+            fi
+            sleep 6
+          done
+          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/shard.log 2>/dev/null || true
+          if [ "$OK" != "1" ]; then
+            echo "FACTORY_TEST_SHARD_FAILED=${{ matrix.shard }}"
+            exit 1
+          fi
+
+          tar -I "gzip -1" -cf "shard_${{ matrix.shard }}.tar" "shard_out_${{ matrix.shard }}"
+          SH_UP=0
+          for r in 1 2 3 4 5 6; do
+            if gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$BTAG" -R "$PVT" --target "$FACTORY_SOURCE" --prerelease --title "Private Bus $BTAG" --notes "Encrypted private shard bus" 2>/dev/null; then
+              if gh release upload "$BTAG" "shard_${{ matrix.shard }}.tar" -R "$PVT" --clobber; then
+                SH_UP=1; break
+              fi
+            fi
+            sleep $((r*4))
+          done
+          if [ "$SH_UP" != "1" ]; then
+            SDIR_B=$(mktemp -d)
+            split -b 42M "shard_${{ matrix.shard }}.tar" "$SDIR_B/sh${{ matrix.shard }}_part_"
+            (
+              cd "$SDIR_B"
+              git init -q
+              git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
+              git checkout -q -b "_bus_${BTAG}_s${{ matrix.shard }}"
+              git add sh${{ matrix.shard }}_part_*
+              git commit -q -m "Shard ${{ matrix.shard }} bus"
+              git push -f "https://x-access-token:${GH_TOKEN}@github.com/${PVT}.git" "_bus_${BTAG}_s${{ matrix.shard }}"
+            )
+            rm -rf "$SDIR_B"
+          fi
+          echo "FACTORY_TEST_SHARD_PRIVATE_COMPLETE=${{ matrix.shard }}"
+          rm -rf matrix_bundle "shard_out_${{ matrix.shard }}" "shard_${{ matrix.shard }}.tar" /tmp/shard.log
+
+  merge_release:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-clear-doc-run-dec28' && github.event.head_commit.message == 'Run clear science documentary with locked narration' }}
+    needs: [prep_master, render_shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: '85c7c6371d2cfe8f4f0b48985c86a963aad0a70b'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-cf-pip-v102
+      - name: Merge and store output privately (no publish)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -e
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "$FACTORY_SOURCE"
+          BTAG="${{ needs.prep_master.outputs.bus_tag }}"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+          if [ ! -f /extra_swap_10g ]; then
+            sudo fallocate -l 10G /extra_swap_10g && sudo chmod 600 /extra_swap_10g && sudo mkswap /extra_swap_10g && sudo swapon /extra_swap_10g || true
+          fi
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair
+          mkdir -p all_shards
+
+          if ! gh release download "$BTAG" -R "$PVT" -p "prep_bundle.tar" --clobber 2>/dev/null; then
+            BDIR=$(mktemp -d)
+            git clone -q --depth 1 --branch "_bus_$BTAG" "https://x-access-token:${GH_TOKEN}@github.com/${PVT}.git" "$BDIR"
+            cat "$BDIR"/prep_part_* > prep_bundle.tar
+            rm -rf "$BDIR"
+          fi
+          tar -xf prep_bundle.tar && rm -f prep_bundle.tar
+
+          for k in 0 1 2 3; do
+            if ! gh release download "$BTAG" -R "$PVT" -p "shard_${k}.tar" --clobber 2>/dev/null; then
+              SDB=$(mktemp -d)
+              git clone -q --depth 1 --branch "_bus_${BTAG}_s${k}" "https://x-access-token:${GH_TOKEN}@github.com/${PVT}.git" "$SDB"
+              cat "$SDB"/sh${k}_part_* > "shard_${k}.tar"
+              rm -rf "$SDB"
+            fi
+            tar -xf "shard_${k}.tar" -C all_shards && rm -f "shard_${k}.tar"
+          done
+
+          set -o pipefail
+          python3 -u matrix_v85.py --mode merge --bundle-dir matrix_bundle --shards-root all_shards --shard-count 4 --out-dir output_v72 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/merge.log | awk '/^\[(VOICE_PROGRESS|FACTORY_PROGRESS|Visual preflight|3D_RENDER)\]/{print;fflush()}' || { echo FACTORY_TEST_MERGE_FAILED; exit 1; }
+          if [ -f matrix_bundle/documentary_source_brief.txt ]; then cp matrix_bundle/documentary_source_brief.txt output_v72/DOCUMENTARY_SOURCE_BRIEF.txt; fi
+          cp matrix_bundle/clear_coverage_pre_render.json output_v72/CLEAR_COVERAGE_PRE_RENDER.json
+          cp matrix_bundle/checked_script.json output_v72/CLEAR_DOCUMENTARY_SCRIPT.json
+
+
+          ZNAME="Detective_V72_Render_${{ github.run_id }}.zip"
+          python3 -c "import os,glob,zipfile; z=zipfile.ZipFile('$ZNAME','w',zipfile.ZIP_STORED); [z.write(p,os.path.basename(p)) for p in sorted(glob.glob('output_v72/*')) if os.path.isfile(p)]; z.close()"
+
+          RTAG_OUT="render-${{ github.run_id }}"
+          git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
+          sleep 2
+          for r in 1 2 3 4 5 6; do
+            if gh release view "$RTAG_OUT" -R "$PVT" >/dev/null 2>&1 || gh release create "$RTAG_OUT" -R "$PVT" --target "$FACTORY_SOURCE" --title "Matrix Render #${{ github.run_id }}" --notes "Private guided documentary render (no publish)"; then
+              break
+            fi
+            sleep $((r*4))
+          done
+          for r in 1 2 3 4 5 6; do
+            gh release upload "$RTAG_OUT" "$ZNAME" -R "$PVT" --clobber && break
+            sleep $((r*4))
+          done
+
+          gh release view "$RTAG_OUT" -R "$PVT" --json assets --jq '.assets[].name' | grep -Fx "$ZNAME" >/dev/null
+          echo "FACTORY_TEST_FINAL_PRIVATE_RELEASE=$RTAG_OUT"
+          rm -rf output_v72 all_shards matrix_bundle "$ZNAME" /tmp/merge.log
