@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 'ce37cb7bfd0c6568639c10d603c209c1ee116501'
+          ref: '835228e8902d7b9d432d0021425d3f04d3bb7dbd'
           token: ${{ secrets.PRIVATE_REPO_PAT }}
       - uses: actions/setup-python@v5
         with:
@@ -27,7 +27,7 @@ jobs:
           set -euo pipefail
           PVT=habiburmunshi314-eng/content-factory-cloud
           test "$(gh api repos/$PVT --jq .private)" = true
-          test "$(git rev-parse HEAD)" = "ce37cb7bfd0c6568639c10d603c209c1ee116501"
+          test "$(git rev-parse HEAD)" = "835228e8902d7b9d432d0021425d3f04d3bb7dbd"
           bash scripts/ci_fast_setup.sh > /tmp/setup.log 2>&1
           pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
           for test in test_general_documentary_related_motion test_factory_native_visuals test_factory_visual_coverage test_ms50_hindi_semantics test_ms50_related_context test_stockcake_motion_library test_iceberg_transition_and_stock_priority; do
