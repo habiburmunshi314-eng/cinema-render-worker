@@ -1,0 +1,85 @@
+name: Documentary motion density and Mantissa proof
+on:
+  push:
+    branches: [high-motion-context-recovery-proof-dec29]
+    paths: [".github/workflows/high-motion-context-recovery-proof-dec29.yml"]
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/high-motion-context-recovery-proof-dec29' && github.event.head_commit.message == 'Verify actual scoped polar and freshwater recovery clips' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: 'f2c6e8c10f9cc9a0e5bd4dcae65febbc02068447'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Regressions and actual saved speech plan
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          PVT=habiburmunshi314-eng/content-factory-cloud
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "f2c6e8c10f9cc9a0e5bd4dcae65febbc02068447"
+          bash scripts/ci_fast_setup.sh > /tmp/setup.log 2>&1
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          failures=0
+          for test in test_general_documentary_related_motion test_factory_native_visuals test_factory_visual_coverage test_ms50_hindi_semantics test_ms50_related_context test_stockcake_motion_library test_iceberg_transition_and_stock_priority test_mantissa_motion_library test_documentary_motion_density test_high_motion_chapter_context; do
+            python3 -m unittest discover -s tests -p "$test.py" || failures=$((failures+1))
+          done
+          test "$failures" = 0
+          python3 -m py_compile matrix_v85.py engine_v72/stage1_cinema.py engine_v72/disrupt_visual_engine.py engine_v72/documentary_motion_context.py
+          gh api "repos/$PVT/contents/diagnostic_private/report.json?ref=b61232a99ce82a64a8ecbf19bf5333897fc594eb" --jq .content | base64 -d > /tmp/diagnosis.json
+          gh release download tmp-matrix-52391059299 -R "$PVT" -p prep_bundle.tar --clobber >/dev/null
+          tar -xf prep_bundle.tar
+          rm prep_bundle.tar
+          source scripts/factory_native_setup.sh
+          test "$FACTORY_NATIVE_VISUALS" = 1
+          cat >/tmp/proof.py <<'PY'
+          import json,pathlib,os,tempfile,hashlib
+          from unittest.mock import patch
+          from engine_v72 import factory_native_visuals as f,stockcake_motion_library as stock,mantissa_motion_library as mantissa
+          from engine_v72 import ms50_optional_motion_router as opt
+          d=json.load(open('/tmp/diagnosis.json'));st=json.load(open('matrix_bundle/prep_state.json'))
+          assert len(d['phases'])==15
+          nrows=sum(f.verified_native_source(r,f.ROOT) for r in f.WINDOWS);assert nrows>=241
+          print('GENERAL_VERIFIED_NATIVE_ROWS',nrows,flush=True)
+          topic=st['script_data']['topic']
+          with tempfile.TemporaryDirectory() as td:
+              root=pathlib.Path(td);clip=root/'fixture.mp4';clip.write_bytes(b'fixture');img=root/'fixture.jpg';img.write_bytes(b'fixture')
+              def native(rec,frames,folder,**kw):
+                  # Native source already passed actual previous shard proof; no new CPU
+                  # render in this targeted stock/Mantissa retrieval proof.
+                  return dict(kind='video',source='factory_verified_native_3d',path=str(clip))
+              def gather(*args):return [dict(kind='image',source='ai_cf_0',path=str(img))]
+              actual={}
+              with patch.object(opt,'select_gap',lambda *a,**k:None),patch.dict(os.environ,{'FACTORY_STOCKCAKE_MOTION':'1','FACTORY_NATIVE_VISUALS':'1'}):
+                  for p in d['phases']:
+                      i=p['phase']
+                      if i not in (4,8,10):continue
+                      ph=dict(st['phases'][i],voice_dur=p['voice_dur'],_factory_visual_topic=topic)
+                      assert hashlib.sha256(pathlib.Path(ph['wav_path']).read_bytes()).hexdigest()==p['audio_sha256']
+                      w=p['words'];pf=f.preflight_priority_visuals(ph,i,topic,transcriber=lambda _:w);assert pf['ok'];diag={}
+                      pl=f.prepare_priority_visuals(ph,i,root,topic,gather,renderer=native,diagnostics=diag,preflight=pf)
+                      assert pl and pl[0]['_factory_start_frame']==0 and pl[-1]['_factory_end_frame']==pf['total']
+                      assert all(x['_factory_end_frame']==y['_factory_start_frame'] for x,y in zip(pl,pl[1:]))
+                      counts={}
+                      for it in pl:
+                          route=it.get('source');frames=it['_factory_end_frame']-it['_factory_start_frame']
+                          counts[route]=counts.get(route,0)+frames
+                          if route in (stock.SOURCE,mantissa.SOURCE):
+                              assert f._probe(it['path'],frames) and f._motion(it['path'],frames)
+                      moving=sum(counts.get(x,0) for x in (stock.SOURCE,mantissa.SOURCE,'factory_verified_native_3d'))
+                      actual[i]=moving
+                      print('GENERAL_RECOVERY_CASE',i,'moving_with_existing_native',moving,'total',pf['total'],'counts',json.dumps(counts),'diag',json.dumps({k:v for k,v in diag.items() if isinstance(v,(int,float,bool)) or k=='chapter_motion_failure_types'}),flush=True)
+              assert actual[4]>=950 and actual[10]>=850 and actual[8]>=1000
+          print('GENERAL_RECOVERY_PROOF_PASS',flush=True)
+          PY
+          PYTHONPATH=. python3 -u /tmp/proof.py 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | awk '/^GENERAL_|^\[StockCake\]|^Traceback|^AssertionError|^ValueError|^RuntimeError/{print;fflush()}'
