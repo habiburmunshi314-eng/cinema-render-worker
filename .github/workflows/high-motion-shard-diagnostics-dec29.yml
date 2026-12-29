@@ -1,0 +1,35 @@
+name: Inspect high-motion saved shard receipts
+on:
+  push:
+    branches: [high-motion-shard-diagnostics-dec29]
+    paths: [".github/workflows/high-motion-shard-diagnostics-dec29.yml"]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.event.head_commit.message == 'Inspect saved moving coverage receipts without rerendering' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read private saved metadata only
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          PVT=habiburmunshi314-eng/content-factory-cloud
+          test "$(gh api repos/$PVT --jq .private)" = true
+          for k in 0 1 2 3; do
+            if gh release download tmp-matrix-52452810009 -R "$PVT" -p "shard_${k}.tar" --clobber >/dev/null 2>&1; then
+              tar -xf "shard_${k}.tar" "shard_out_${k}/shard_${k}.json"
+              rm "shard_${k}.tar"
+            fi
+          done
+          python3 - <<'PY'
+          import json,pathlib
+          for p in sorted(pathlib.Path('.').glob('shard_out_*/shard_*.json')):
+              d=json.loads(p.read_text());c=d.get('factory_actual_visual_coverage',{})
+              print('SHARD_COVERAGE',p.parent.name,json.dumps({k:c.get(k) for k in ['total_frames','moving_percent','moving_counts','native_3d_percent','status','moving_status']}))
+              for ph in d.get('factory_visual_diagnostics',[]):
+                  nums={k:v for k,v in ph.items() if isinstance(v,(int,float,bool)) or k in ('reason','route','render_error_types')}
+                  print('CASE_DIAG',p.parent.name,json.dumps(nums))
+          PY
