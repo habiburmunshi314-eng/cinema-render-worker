@@ -1,0 +1,158 @@
+name: Eight cinematic directors proof
+on:
+  push:
+    branches: [cinematic-eight-directors-proof-dec29]
+    paths: [".github/workflows/cinematic-eight-directors-proof-dec29.yml"]
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/cinematic-eight-directors-proof-dec29' && github.event.head_commit.message == 'Verify eight directors and exact narration-bound motion' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: 'b26fc0ede285cf6aa63bc055a5d711121e423500'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Regressions and actual saved speech plan
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          PVT=habiburmunshi314-eng/content-factory-cloud
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "b26fc0ede285cf6aa63bc055a5d711121e423500"
+          bash scripts/ci_fast_setup.sh > /tmp/setup.log 2>&1
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          failures=0
+          for test in test_cinematic_direction test_adaptive_story_pacing test_general_documentary_related_motion test_factory_native_visuals test_factory_visual_coverage test_ms50_hindi_semantics test_ms50_related_context test_stockcake_motion_library test_iceberg_transition_and_stock_priority test_mantissa_motion_library test_documentary_motion_density test_high_motion_chapter_context; do
+            python3 -m unittest discover -s tests -p "$test.py" || failures=$((failures+1))
+          done
+          test "$failures" = 0
+          python3 -m py_compile matrix_v85.py engine_v72/stage1_cinema.py engine_v72/disrupt_visual_engine.py engine_v72/documentary_motion_context.py engine_v72/adaptive_story_pacing.py engine_v72/llm_and_reddit.py engine_v72/disrupt_story_engine.py engine_v72/factory_native_visuals.py engine_v72/stage3_brain.py engine_v72/cinematic_direction.py
+          gh api "repos/$PVT/contents/diagnostic_private/report.json?ref=b61232a99ce82a64a8ecbf19bf5333897fc594eb" --jq .content | base64 -d > /tmp/diagnosis.json
+          gh release download tmp-matrix-52391059299 -R "$PVT" -p prep_bundle.tar --clobber >/dev/null
+          tar -xf prep_bundle.tar
+          rm prep_bundle.tar
+          source scripts/factory_native_setup.sh
+          test "$FACTORY_NATIVE_VISUALS" = 1
+          cat >/tmp/proof.py <<'PY'
+          import json,pathlib,os,tempfile,hashlib
+          from unittest.mock import patch
+          from engine_v72 import factory_native_visuals as f,stockcake_motion_library as stock,mantissa_motion_library as mantissa,documentary_motion_context as ctx
+          from engine_v72 import ms50_optional_motion_router as opt
+          d=json.load(open('/tmp/diagnosis.json'));st=json.load(open('matrix_bundle/prep_state.json'))
+          assert len(d['phases'])==15
+          nrows=sum(f.verified_native_source(r,f.ROOT) for r in f.WINDOWS);assert nrows>=241
+          print('GENERAL_VERIFIED_NATIVE_ROWS',nrows,flush=True)
+          from engine_v72.cinematic_direction import enable_phase,mix_pause_accents
+          import numpy as np,wave
+          from engine_v72.adaptive_story_pacing import assign_formulas,beat_slots,topic_glide_seconds,level_leadin_seconds
+          cases=[st['phases'][p['phase']] for p in d['phases']]
+          for n in (15,20,25):
+              specs=(cases+[{**c,'entry_title':str(c.get('entry_title'))+' extended'} for c in cases])[:n]
+              formulas=assign_formulas(specs,st['script_data']['topic'])
+              assert len(set(x['id'] for x in formulas))==n
+              print('GENERAL_ADAPTIVE_FORMULAS',n,[x['id'] for x in formulas],flush=True)
+          topic=st['script_data']['topic'];total=moving_total=eligible_total=0;all_cases=0;selected_stock=[];selected_mantissa=[];counter=0;director_frames=director_count=audio_events=0
+          with tempfile.TemporaryDirectory() as td:
+              root=pathlib.Path(td);clip=root/'fixture.mp4';clip.write_bytes(b'fixture');img=root/'fixture.jpg';img.write_bytes(b'fixture')
+              def native(rec,frames,folder,**kw):
+                  return dict(kind='video',source='factory_verified_native_3d',path=str(clip))
+              def fake_stock(plan,frames,folder,cache,used,**kw):
+                  global counter
+                  counter+=1
+                  if plan.get('curated'):
+                      ident=plan['curated']['id'];used.add(ident)
+                      selected_stock.append((plan,frames))
+                  else:used.add(str(counter))
+                  return dict(kind='video',source=stock.SOURCE,path=str(clip),corner_credit='Illustration')
+              def fake_mantissa(row,frames,folder,cache):
+                  selected_mantissa.append((row,frames))
+                  return dict(kind='video',source=mantissa.SOURCE,path=str(clip),corner_credit='Illustration')
+              def fake_gather(*args):
+                  return [dict(kind='image',source='ai_cf_0',path=str(img))]
+              with patch.object(stock,'render_gap',fake_stock),patch.object(mantissa,'render_gap',fake_mantissa),patch.object(opt,'select_gap',lambda *a,**k:None),patch.dict(os.environ,{'FACTORY_STOCKCAKE_MOTION':'1','FACTORY_NATIVE_VISUALS':'1'}):
+                  for p in d['phases']:
+                      i=p['phase'];ph=dict(st['phases'][i],voice_dur=p['voice_dur'],_factory_visual_topic=topic,adaptive_pacing=True)
+                      assert hashlib.sha256(pathlib.Path(ph['wav_path']).read_bytes()).hexdigest()==p['audio_sha256']
+                      enable_phase(ph,topic)
+                      w=p['words'];pf=f.preflight_priority_visuals(ph,i,topic,transcriber=lambda _:w)
+                      assert pf['ok'];diag={}
+                      pl=f.prepare_priority_visuals(ph,i,root,topic,fake_gather,renderer=native,diagnostics=diag,preflight=pf)
+                      assert pl and pl[0]['_factory_start_frame']==0 and pl[-1]['_factory_end_frame']==pf['total']
+                      assert all(x['_factory_end_frame']==y['_factory_start_frame'] for x,y in zip(pl,pl[1:]))
+                      shots=diag['director_shots']
+                      assert len(shots)==len(pl)
+                      assert all(x['start_frame']==y['_factory_start_frame'] and x['end_frame']==y['_factory_end_frame'] for x,y in zip(shots,pl))
+                      director_frames+=sum(x['end_frame']-x['start_frame'] for x in shots);director_count+=len(shots)
+                      # Actual saved narration: only quiet intervals can receive
+                      # original non-musical accents. Never write the source WAV.
+                      with wave.open(str(ph['wav_path']),'rb') as wf:
+                          sr=wf.getframerate();ch=wf.getnchannels();assert wf.getsampwidth()==2
+                          va=np.frombuffer(wf.readframes(wf.getnframes()),np.int16).reshape(-1,ch).astype(np.float32)
+                      mix,ev=mix_pause_accents(va,sr,w,shots)
+                      assert mix.shape==va.shape
+                      mask=np.zeros(len(va),dtype=bool)
+                      for e in ev:mask[e['start_sample']:e['end_sample']]=True
+                      assert np.array_equal(mix[~mask],va[~mask])
+                      assert hashlib.sha256(pathlib.Path(ph['wav_path']).read_bytes()).hexdigest()==p['audio_sha256']
+                      audio_events+=len(ev)
+                      beats=beat_slots(w,pf['lo'],pf['hi'])
+                      assert beats and beats[0][0]==pf['lo'] and beats[-1][1]==pf['hi']
+                      assert all(x[1]==y[0] for x,y in zip(beats,beats[1:]))
+                      print('GENERAL_ADAPTIVE_BEATS',i,'shots',len(beats),'max_frames',max(b-a for a,b in beats),'actual_word_count',len(w),flush=True)
+                      n=sum(x['_factory_end_frame']-x['_factory_start_frame'] for x in pl if x.get('source') in ('factory_verified_native_3d',stock.SOURCE,mantissa.SOURCE,'factory_optional_2d_motion','vault_real_3d'))
+                      total+=pf['total'];eligible_total+=pf['hi']-pf['lo'];moving_total+=n;all_cases+=bool(n)
+                      print('GENERAL_HIGH_PHASE',i,'motion',n,'body',pf['total'],'eligible',pf['hi']-pf['lo'],'stock',diag.get('stockcake_rendered',0),'mantissa',diag.get('mantissa_rendered',0),'chapter',diag.get('chapter_motion_frames',0),flush=True)
+                  bookends=[p for p in st['phases'] if p.get('is_intro') or p.get('is_outro')]
+                  intro=next(p for p in bookends if p.get('is_intro'))
+                  fr=max(0,round(intro['voice_dur']*30)-120)
+                  preview=ctx.preview_montage(st['phases'],fr,root/'preview')
+                  preview_frames=sum(n for n,it in preview if it)
+                  print('GENERAL_INTRO_PREVIEW_CEILING',preview_frames,'of',fr,flush=True)
+              print('GENERAL_DIRECTOR_SYNC',director_count,director_frames,'saved_voice_events',audio_events,flush=True)
+              assert director_frames==total and director_count>=60
+              print('GENERAL_HIGH_PLAN',all_cases,total,eligible_total,moving_total,round(100*moving_total/total,2),round(100*moving_total/eligible_total,2),flush=True)
+              # This is only a candidate ceiling, NOT actual delivered share.
+              assert all_cases==15 and moving_total/eligible_total>=.93 and moving_total/total>=.90 and preview_frames>0
+              # Prove actual extended footage from each lane, using a selected, relevant
+              # candidate rather than generic internet assets. Avoid bulk downloads.
+              seen=set();got=0
+              for row,frames in selected_mantissa:
+                  if row['classification'] in seen:continue
+                  try:
+                      it=mantissa.render_gap(row,frames,root/'mantissa-real',root/'mantissa-cache')
+                      assert f._probe(it['path'],frames) and f._motion(it['path'],frames)
+                  except Exception as exc:
+                      print('GENERAL_MANTISSA_ERROR',row['id'],type(exc).__name__,str(exc)[:120],flush=True);continue
+                  seen.add(row['classification']);got+=1
+                  print('GENERAL_MANTISSA_MEASURED_PASS',row['id'],row['classification'],frames,flush=True)
+                  if got>=2:break
+              assert got>=2
+              got=False;used=set()
+              for plan,frames in selected_stock:
+                  try:
+                      it=stock.render_gap(plan,frames,root/'stock-real',root/'stock-cache',used)
+                      assert f._probe(it['path'],frames) and f._motion(it['path'],frames)
+                  except Exception as exc:
+                      print('GENERAL_STOCK_ERROR',type(exc).__name__,str(exc)[:120],flush=True);continue
+                  got=True
+                  print('GENERAL_STOCK_MEASURED_PASS',frames,flush=True);break
+              assert got
+              # Real alternate authored camera from existing source, not just
+              # metadata or an unsupported action. Exact 60 frames and motion.
+              cue={'authored':'blc1-spectrum','subject':'radio_signal','assertion':'illustrative','title':'Illustrative synthetic radio spectrum','spoken_beat':'look at the detail','cinematic_direction':{'camera':'subject_driven'}}
+              payload=f.build_native_payload(cue);assert payload['sceneVariant']==1 and payload['cueCamera']=='slice_tracking'
+              it=f.render_native(cue,60,root/'actual-camera')
+              assert f._probe(it['path'],60) and f._motion(it['path'],60)
+              print('GENERAL_DIRECTOR_CAMERA_PASS',payload['cueCamera'],60,flush=True)
+          print('GENERAL_EIGHT_DIRECTORS_PROOF_PASS',flush=True)
+          PY
+          PYTHONPATH=. python3 -u /tmp/proof.py 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | awk '/^GENERAL_|^\[StockCake\]|^Traceback|^AssertionError|^ValueError|^RuntimeError/{print;fflush()}'
