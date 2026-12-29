@@ -1,0 +1,126 @@
+name: Documentary motion density and Mantissa proof
+on:
+  push:
+    branches: [discovery-polish-proof-dec29]
+    paths: [".github/workflows/discovery-polish-proof-dec29.yml"]
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/discovery-polish-proof-dec29' && github.event.head_commit.message == 'Verify improved motion density and Mantissa rendering' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: '8ace9b08036778b145849944a08a0d1bb2bc6cd9'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Regressions and actual saved speech plan
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          PVT=habiburmunshi314-eng/content-factory-cloud
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "8ace9b08036778b145849944a08a0d1bb2bc6cd9"
+          bash scripts/ci_fast_setup.sh > /tmp/setup.log 2>&1
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          for test in test_general_documentary_related_motion test_factory_native_visuals test_factory_visual_coverage test_ms50_hindi_semantics test_ms50_related_context test_stockcake_motion_library test_iceberg_transition_and_stock_priority test_mantissa_motion_library test_documentary_motion_density; do
+            python3 -m unittest discover -s tests -p "$test.py"
+          done
+          gh api "repos/$PVT/contents/diagnostic_private/report.json?ref=diagnostic-discovery-zero-native-dec29" --jq .content | base64 -d > /tmp/diagnosis.json
+          gh release download tmp-matrix-52391059299 -R "$PVT" -p prep_bundle.tar --clobber >/dev/null
+          tar -xf prep_bundle.tar
+          rm prep_bundle.tar
+          source scripts/factory_native_setup.sh
+          test "$FACTORY_NATIVE_VISUALS" = 1
+          cat >/tmp/proof.py <<'PY'
+          import json,pathlib,os,tempfile,hashlib
+          from engine_v72.factory_native_visuals import _plan_valid_words,_protected_bounds,_cue_record,render_native,_probe,_motion,ROOT,WINDOWS,verified_native_source
+          from engine_v72.factory_visual_coverage import summarize_planned_cues
+          from engine_v72 import stockcake_motion_library as stock,mantissa_motion_library as mantissa
+          d=json.load(open('/tmp/diagnosis.json'));st=json.load(open('matrix_bundle/prep_state.json'))
+          assert len(d['phases'])==15
+          nrows=sum(verified_native_source(r,ROOT) for r in WINDOWS)
+          print('GENERAL_VERIFIED_NATIVE_ROWS',nrows,flush=True);assert nrows>=241
+          topic=st['script_data']['topic'];native_phases=all_motion=0;native_frames=stock_frames=mantissa_frames=0;stock_count=mantissa_count=0
+          native_proofs=[];stock_proofs=[];mantissa_proofs=[]
+          for p in d['phases']:
+              i=p['phase'];ph=dict(st['phases'][i],voice_dur=p['voice_dur'],_factory_visual_topic=topic)
+              assert hashlib.sha256(pathlib.Path(ph['wav_path']).read_bytes()).hexdigest()==p['audio_sha256']
+              words=p['words'];total=round(ph['voice_dur']*30);lo,hi=_protected_bounds(ph,total)
+              cues=_plan_valid_words(ph,words,root=ROOT)
+              plan=summarize_planned_cues(total,cues,(lo,hi));accepted=plan['accepted_cues']
+              gaps=[];pos=lo
+              for c in accepted:
+                  if pos<c['start_frame']:gaps.append((pos,c['start_frame']))
+                  pos=c['end_frame']
+              if pos<hi:gaps.append((pos,hi))
+              sp=[];mp=[];used=set();mused=set()
+              for a,b in gaps:
+                  reserved=[(x,y,z) for x,y,z in mantissa.plan_gap(ph,topic,words,a,b,mused,max_clips=max(0,3-len(mp))) if z['classification'] in mantissa.ABSTRACT_CATEGORIES]
+                  pieces=[];pos=a
+                  for x,y,z in reserved:
+                      if pos<x:pieces.append((pos,x))
+                      mp.append((x,y,z));mused.add(z['id']);pos=y
+                  if pos<b:pieces.append((pos,b))
+                  for q,w in pieces:
+                      picks=stock.plan_gap(ph,topic,words,q,w,used,max_clips=max(0,stock.MAX_CLIPS_PER_PHASE-len(sp)))
+                      pos=q
+                      for x,y,z in picks:
+                          for h,j,m in mantissa.plan_gap(ph,topic,words,pos,x,mused,max_clips=max(0,3-len(mp))):
+                              mp.append((h,j,m));mused.add(m['id'])
+                          sp.append((x,y,z))
+                          if z.get('curated'):used.add(z['curated']['id'])
+                          pos=y
+                      for h,j,m in mantissa.plan_gap(ph,topic,words,pos,w,mused,max_clips=max(0,3-len(mp))):
+                          mp.append((h,j,m));mused.add(m['id'])
+              nf=plan['exact_frames']+plan['related_frames'];sf=sum(y-x for x,y,_ in sp);mf=sum(y-x for x,y,_ in mp)
+              native_phases+=bool(nf);all_motion+=bool(nf or sf or mf);native_frames+=nf;stock_frames+=sf;mantissa_frames+=mf;stock_count+=len(sp);mantissa_count+=len(mp)
+              print('GENERAL_PHASE',i,'native',nf,'stock',len(sp),sf,'mantissa',len(mp),mf,flush=True)
+              if accepted:
+                  cc=accepted[0];c=next(x for x in cues if x['start']==cc['start_frame'] and x['end']==cc['end_frame'])
+                  native_proofs.append((i,c))
+              if sp:stock_proofs.extend((i,x,y,z) for x,y,z in sp)
+              if mp:mantissa_proofs.extend((i,x,y,z) for x,y,z in mp)
+          print('GENERAL_PLAN',native_phases,all_motion,native_frames,stock_frames,mantissa_frames,stock_count,mantissa_count,flush=True)
+          assert native_phases>=9 and all_motion==15 and native_frames>2037 and stock_frames+mantissa_frames>2387 and mantissa_count>=3 and stock_count>32
+          with tempfile.TemporaryDirectory() as td:
+              t=pathlib.Path(td);i,c=next((i,c) for i,c in native_proofs if i==7)
+              frames=min(c["end"]-c["start"],60);it=render_native(_cue_record(c,i,0),frames,t/'native',root=ROOT)
+              assert _probe(it['path'],frames) and _motion(it['path'],frames)
+              print('GENERAL_NATIVE_MOTION_PASS',i,frames,flush=True)
+              # Only download task-relevant samples; no bulk. Prove two distinct
+              # Mantissa categories, and one user-curated StockCake clip.
+              cats=set()
+              for i,x,y,z in mantissa_proofs:
+                  if z['classification'] in cats:continue
+                  frames=min(y-x,60)
+                  try:
+                      it=mantissa.render_gap(z,frames,t/'mantissa'/str(i),t/'mantissa-cache')
+                      assert _probe(it['path'],frames) and _motion(it['path'],frames)
+                  except Exception as exc:
+                      print('GENERAL_MANTISSA_ERROR',i,z['id'],type(exc).__name__,str(exc)[:150],flush=True)
+                      continue
+                  cats.add(z['classification'])
+                  print('GENERAL_MANTISSA_MOTION_PASS',i,z['id'],z['classification'],frames,flush=True)
+                  if len(cats)>=2:break
+              assert len(cats)>=2
+              used=set();got=False
+              for i,x,y,z in stock_proofs:
+                  if not z.get('curated'):continue
+                  try:
+                      frames=min(y-x,60);it=stock.render_gap(z,frames,t/'stock'/str(i),t/'stock-cache',used)
+                      assert _probe(it['path'],frames) and _motion(it['path'],frames)
+                  except Exception as exc:
+                      print('GENERAL_STOCK_ERROR',i,type(exc).__name__,flush=True);continue
+                  print('GENERAL_STOCK_MOTION_PASS',i,frames,flush=True);got=True;break
+              assert got
+          print('GENERAL_VISUAL_PROOF_PASS',flush=True)
+          PY
+          PYTHONPATH=. python3 -u /tmp/proof.py 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | awk '/^GENERAL_|^\[StockCake\]|^Traceback|^AssertionError|^ValueError|^RuntimeError/{print;fflush()}'
