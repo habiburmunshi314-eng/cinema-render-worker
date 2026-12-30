@@ -14,7 +14,7 @@ env:
   SOURCE_TAG: render-52808582997
   PREP_TAG: shorts-recovery-52808582997
   SOURCE_ZIP: Detective_V72_Render_52808582997.zip
-  PIN: d5a503a4b66926c99ecc9b0d07b4335adbadd47c
+  PIN: 1b9016d757900084203662c29441e445703765b8
   BUS: visual-repair-bus-${{ github.run_id }}
 jobs:
   pilot:
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: d5a503a4b66926c99ecc9b0d07b4335adbadd47c
+          ref: 1b9016d757900084203662c29441e445703765b8
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           fetch-depth: 1
       - uses: actions/setup-python@v5
@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: d5a503a4b66926c99ecc9b0d07b4335adbadd47c
+          ref: 1b9016d757900084203662c29441e445703765b8
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           fetch-depth: 1
       - uses: actions/setup-python@v5
@@ -116,7 +116,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: d5a503a4b66926c99ecc9b0d07b4335adbadd47c
+          ref: 1b9016d757900084203662c29441e445703765b8
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           fetch-depth: 1
       - uses: actions/setup-python@v5
