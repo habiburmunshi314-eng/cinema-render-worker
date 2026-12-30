@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 9bae7c6f335a50e66c980fbe2f569a25a2f61a25
+          ref: fb9415165f474f904525efcdaaf8a844c3ad198b
           token: ${{ secrets.PRIVATE_REPO_PAT }}
       - name: Preserve exact private preparation state before merge cleanup
         env:
