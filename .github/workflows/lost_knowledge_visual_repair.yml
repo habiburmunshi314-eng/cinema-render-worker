@@ -1,0 +1,146 @@
+name: Lost Knowledge original-audio visual repair
+on:
+  push:
+    branches: [lost-knowledge-reuse-audio-52808582997]
+    paths: [.github/workflows/lost_knowledge_visual_repair.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: lost-knowledge-repair-52808582997
+  cancel-in-progress: false
+env:
+  PVT: habiburmunshi314-eng/content-factory-cloud
+  SOURCE_TAG: render-52808582997
+  PREP_TAG: shorts-recovery-52808582997
+  SOURCE_ZIP: Detective_V72_Render_52808582997.zip
+  PIN: d5a503a4b66926c99ecc9b0d07b4335adbadd47c
+  BUS: visual-repair-bus-${{ github.run_id }}
+jobs:
+  pilot:
+    if: github.actor == 'habiburmunshi314-eng'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      gate: ${{ steps.gate.outputs.pass }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: d5a503a4b66926c99ecc9b0d07b4335adbadd47c
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare exact saved source and private visual runtime
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          mkdir -p input pilot
+          gh release download "$SOURCE_TAG" -R "$PVT" -p "$SOURCE_ZIP" -D input
+          gh release download "$PREP_TAG" -R "$PVT" -p prep_state.json -D input
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check numpy requests opencv-python-headless Pillow onnxruntime json-repair
+      - name: Alexandria actual-motion proof using saved original audio only
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          python -u -m scripts.repair_lost_knowledge_visuals --mode pilot --zip "input/$SOURCE_ZIP" --state input/prep_state.json --out pilot 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g'
+      - name: Save verified pilot and stop below 80 percent
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          tar -cf pilot.tar pilot/visual.mp4 pilot/receipt.json pilot/pilot_status.json
+          gh release view "$BUS" -R "$PVT" >/dev/null 2>&1 || gh release create "$BUS" -R "$PVT" --target "$PIN" --prerelease --title "Private visual repair checkpoints" --notes "Original narration reused, visual-only repair; no new voice."
+          gh release upload "$BUS" pilot.tar pilot/pilot_status.json -R "$PVT" --clobber
+          python - <<'PY'
+          import json,os
+          p=json.load(open("pilot/pilot_status.json"))
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:f.write("pass="+str(p["pass"]).lower()+"\n")
+          if not p["pass"]:print("::warning::Pilot did not meet 80% measured new moving coverage; full rendering held.")
+          PY
+
+  shards:
+    if: github.actor == 'habiburmunshi314-eng' && needs.pilot.outputs.gate == 'true'
+    needs: pilot
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: d5a503a4b66926c99ecc9b0d07b4335adbadd47c
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Repair only original visual intervals
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          mkdir -p input
+          gh release download "$SOURCE_TAG" -R "$PVT" -p "$SOURCE_ZIP" -D input
+          gh release download "$PREP_TAG" -R "$PVT" -p prep_state.json -D input
+          if [ "${{ matrix.shard }}" = 0 ]; then
+            gh release download "$BUS" -R "$PVT" -p pilot.tar
+            tar -xf pilot.tar
+          fi
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check numpy requests opencv-python-headless Pillow onnxruntime json-repair
+          shard="shard_${{ matrix.shard }}"
+          python -u -m scripts.repair_lost_knowledge_visuals --mode shard --zip "input/$SOURCE_ZIP" --state input/prep_state.json --shard "${{ matrix.shard }}" --pilot-dir pilot --out "$shard" 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g'
+          tar -cf "$shard.tar" "$shard/visual.mp4" "$shard/receipt.json"
+          gh release upload "$BUS" "$shard.tar" -R "$PVT" --clobber
+
+  merge:
+    if: github.actor == 'habiburmunshi314-eng' && needs.pilot.outputs.gate == 'true'
+    needs: [pilot,shards]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: d5a503a4b66926c99ecc9b0d07b4335adbadd47c
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Preserve original audio packets and verify final visual coverage
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          mkdir -p input all_shards final
+          gh release download "$SOURCE_TAG" -R "$PVT" -p "$SOURCE_ZIP" -D input
+          gh release download "$PREP_TAG" -R "$PVT" -p prep_state.json -D input
+          for k in 0 1 2 3; do
+            gh release download "$BUS" -R "$PVT" -p "shard_$k.tar"
+            tar -xf "shard_$k.tar" -C all_shards
+            rm "shard_$k.tar"
+          done
+          bash scripts/ci_fast_setup.sh
+          python -u -m scripts.repair_lost_knowledge_visuals --mode merge --zip "input/$SOURCE_ZIP" --state input/prep_state.json --shards all_shards --out final
+          quality=$(python -c 'import json, zipfile; print(json.loads(zipfile.ZipFile("final/Lost_Knowledge_Visual_Repair.zip").read("VISUAL_REPAIR_COVERAGE.json"))["quality"])')
+          TAG="render-visual-repair-${{ github.run_id }}"
+          gh release view "$TAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$TAG" -R "$PVT" --target "$PIN" --prerelease --title "Lost Knowledge original-audio repair - $quality" --notes "Exact old audio packets; verified visual intervals; no new TTS. Review quality receipt."
+          gh release upload "$TAG" final/Lost_Knowledge_Visual_Repair.zip -R "$PVT" --clobber
+          gh release view "$TAG" -R "$PVT" --json assets --jq '.assets[] | select(.name=="Lost_Knowledge_Visual_Repair.zip") | {name,size}'
