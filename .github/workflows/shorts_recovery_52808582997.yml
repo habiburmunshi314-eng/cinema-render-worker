@@ -1,0 +1,81 @@
+name: Recover two independent Shorts (public worker only)
+on:
+  push:
+    branches: [shorts-recovery-52808582997]
+    paths: [.github/workflows/shorts_recovery_52808582997.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: shorts-recovery-52808582997
+  cancel-in-progress: false
+jobs:
+  recover:
+    if: github.actor == 'habiburmunshi314-eng'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: 9bae7c6f335a50e66c980fbe2f569a25a2f61a25
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+      - name: Preserve exact private preparation state before merge cleanup
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -e
+          PVT=habiburmunshi314-eng/content-factory-cloud
+          REC=shorts-recovery-52808582997
+          mkdir -p recovery
+          if ! gh release download "$REC" -R "$PVT" -p prep_state.json -D recovery 2>/dev/null; then
+            gh release download tmp-matrix-52808582997 -R "$PVT" -p prep_bundle.tar -D recovery
+            tar -xaf recovery/prep_bundle.tar -C recovery matrix_bundle/prep_state.json
+            mv recovery/matrix_bundle/prep_state.json recovery/prep_state.json
+            rm recovery/prep_bundle.tar
+            gh release view "$REC" -R "$PVT" >/dev/null 2>&1 || gh release create "$REC" -R "$PVT" --prerelease --title "Private Shorts Recovery 52808582997" --notes "Saved script state and verified independent Shorts only; original master untouched."
+            gh release upload "$REC" recovery/prep_state.json -R "$PVT" --clobber
+          fi
+          test -s recovery/prep_state.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing Factory dependencies
+        run: |
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+      - name: Retry only independent portrait Shorts from the saved script
+        env:
+          PYTHONUNBUFFERED: '1'
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKENS_POOL: ${{ secrets.HF_TOKENS_POOL }}
+          HF_ACTIVE_ROUTE: ${{ secrets.HF_ACTIVE_ROUTE }}
+          CF_WORKERS_POOL: ${{ secrets.CF_WORKERS_POOL }}
+        run: |
+          set -euo pipefail
+          python -u - <<'PY' 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g'
+          import json
+          from pathlib import Path
+          from engine_v72.independent_shorts import export_or_report
+          from engine_v72.llm_and_reddit import load_all_keys
+          state=json.loads(Path("recovery/prep_state.json").read_text())
+          out=Path("recovery/shorts");out.mkdir(exist_ok=True)
+          result=export_or_report(state["script_data"],out,"recovery/short_work",load_all_keys(),state["models"])
+          if len(result)!=2:raise SystemExit("Strict independent Shorts verification failed; no substituted clips.")
+          if len(list(out.glob("*.mp4")))!=2 or len(list(out.glob("*_SEO.txt")))!=2 or len(list(out.glob("*_SOURCE_QA.json")))!=2:
+              raise SystemExit("Unexpected independent Shorts output count.")
+          PY
+      - name: Upload verified pair to private release only
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -e
+          cd recovery/shorts
+          zip -q ../Two_Independent_Shorts_52808582997.zip ./*.mp4 ./*_SEO.txt ./*_SOURCE_QA.json
+          cd ../..
+          gh release upload shorts-recovery-52808582997 recovery/Two_Independent_Shorts_52808582997.zip -R habiburmunshi314-eng/content-factory-cloud --clobber
