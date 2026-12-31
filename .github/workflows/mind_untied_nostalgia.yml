@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 env:
   PVT: habiburmunshi314-eng/content-factory-cloud
-  PIN: ac6ed1a463610d4dc0dd55b8865ef5d1ece7cc61
+  PIN: 7c67073140f709500a3996ce6514e7c6cd1ddff4
   FUTURE_PIN: bf68cfcc86a52aae8a869291e39070fb64c4cb43
   SOURCE_TAG: mind-untied-nostalgia-20270101
   RESULT_TAG: mind-untied-nostalgia-110x-20270101
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: ac6ed1a463610d4dc0dd55b8865ef5d1ece7cc61
+          ref: 7c67073140f709500a3996ce6514e7c6cd1ddff4
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
           fetch-depth: 1
@@ -59,6 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api repos/$PVT --jq .private)" = true
+          /usr/bin/ffmpeg -version | head -n 1
           mkdir -p /tmp/mind-source
           gh release download "$SOURCE_TAG" -R "$PVT" -p MIND_UNTIED_Nostalgia_1080p.zip -D /tmp/mind-source
           test "$(stat -c%s /tmp/mind-source/MIND_UNTIED_Nostalgia_1080p.zip)" = 142373606
