@@ -1,0 +1,219 @@
+name: MIND UNTIED — Topic or Script
+run-name: MIND UNTIED private episode
+on:
+  workflow_dispatch:
+    inputs:
+      input_mode:
+        description: 'Topic = author original video; Script = use privately saved script'
+        type: choice
+        options: [topic, script]
+        default: topic
+      topic:
+        description: 'English/Hinglish topic title (visible in public Actions; no private text)'
+        required: true
+        type: string
+      private_script_path:
+        description: 'Script mode: mind_untied/requests/name.txt in private requests branch'
+        required: false
+        type: string
+      private_research_path:
+        description: 'Optional: validated PubMed evidence JSON in private requests folder'
+        required: false
+        type: string
+      stage:
+        description: 'Plan only or render complete video (render uses approved voice API)'
+        type: choice
+        options: [plan, render]
+        default: plan
+      approve_roman_transliteration:
+        description: 'Allow pronunciation-only Roman Hindi to Devanagari conversion for supplied script'
+        type: boolean
+        default: false
+      resume_tag:
+        description: 'Optional private checkpoint tag mind-auto-<run id> to reuse approved plan and voices'
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: mind-untied-automatic
+  cancel-in-progress: false
+env:
+  PVT: habiburmunshi314-eng/content-factory-cloud
+  PIN: cc9f372e0d771a0fcb4a2108aaa6f63a5c825e27
+  REQUEST_REF: mind-untied-requests
+  PYTHONUNBUFFERED: '1'
+  MS50_ASR_LANGUAGE: hi
+jobs:
+  mind_untied:
+    if: github.actor == 'habiburmunshi314-eng'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: cc9f372e0d771a0fcb4a2108aaa6f63a5c825e27
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Private checkout, isolated setup, and offline tests
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          RESUME_TAG: ${{ inputs.resume_tag }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$PVT" --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "$PIN"
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check -r requirements.txt onnxruntime
+          python -m unittest discover -s tests -p test_mind_auto_plan.py > /tmp/mind-unit.log 2>&1
+          echo 'Offline topic/script planner tests passed.'
+          if [ -n "$RESUME_TAG" ]; then
+            [[ "$RESUME_TAG" =~ ^mind-auto-[0-9]+$ ]] || exit 2
+            tag="$RESUME_TAG"
+            test "$(gh release view "$tag" -R "$PVT" --json targetCommitish --jq .targetCommitish)" = "$PIN"
+          else
+            tag="mind-auto-${GITHUB_RUN_ID}"
+            gh release view "$tag" -R "$PVT" >/dev/null 2>&1 ||
+              gh release create "$tag" -R "$PVT" --target "$PIN" --prerelease --title 'MIND UNTIED private checkpoint' --notes 'Immutable plan and chapter voice backups. No YouTube publishing.'
+          fi
+          printf 'CHECKPOINT=%s\n' "$tag" >> "$GITHUB_ENV"
+          mkdir -p mind_output/voice
+      - name: Restore or compile source-backed MIND-only plan
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          INPUT_MODE: ${{ inputs.input_mode }}
+          INPUT_TOPIC: ${{ inputs.topic }}
+          SCRIPT_PATH: ${{ inputs.private_script_path }}
+          EVIDENCE_PATH: ${{ inputs.private_research_path }}
+          APPROVE_TRANSLITERATION: ${{ inputs.approve_roman_transliteration }}
+          STAGE: ${{ inputs.stage }}
+        run: |
+          set -euo pipefail
+          set +e
+          bash scripts/mind_private_checkpoint.sh get plan json mind_output/plan.json
+          rc=$?
+          set -e
+          if [ "$rc" -eq 1 ]; then
+            args=(--topic "$INPUT_TOPIC" --mode "$INPUT_MODE" --output mind_output/plan.json --met)
+            if [ "$INPUT_MODE" = script ]; then
+              [[ "$SCRIPT_PATH" =~ ^mind_untied/requests/[A-Za-z0-9_.-]+\.txt$ ]] || exit 2
+              gh api "repos/$PVT/contents/$SCRIPT_PATH?ref=$REQUEST_REF" --jq .content | base64 -d > /tmp/mind-script.txt
+              args+=(--script-file /tmp/mind-script.txt)
+            elif [ -n "$SCRIPT_PATH" ]; then
+              echo 'Use script mode for a private script path.'; exit 2
+            fi
+            if [ -n "$EVIDENCE_PATH" ]; then
+              [[ "$EVIDENCE_PATH" =~ ^mind_untied/requests/[A-Za-z0-9_.-]+\.json$ ]] || exit 2
+              gh api "repos/$PVT/contents/$EVIDENCE_PATH?ref=$REQUEST_REF" --jq .content | base64 -d > /tmp/mind-evidence.json
+              args+=(--research-file /tmp/mind-evidence.json)
+            fi
+            python -u -m mind_untied.auto_plan "${args[@]}" > /tmp/mind-plan.log 2>&1
+            bash scripts/mind_private_checkpoint.sh put plan json mind_output/plan.json
+          elif [ "$rc" -ne 0 ]; then
+            echo 'Checkpoint exists but is unavailable or ambiguous; no new planning call.';exit 1
+          fi
+          python -m mind_untied.pilot --plan mind_output/plan.json > /tmp/mind-validation.log 2>&1
+          if [ "$STAGE" = render ] && [ "$APPROVE_TRANSLITERATION" != true ]; then
+            python -c 'import json; p=json.load(open("mind_output/plan.json")); assert not p.get("transliteration_review_required"), "Roman script requires pronunciation-conversion approval."'
+          fi
+          echo 'Private plan validated and read-back verified. No Detective pipeline invoked.'
+      - name: Create or verify each immutable private chapter voice
+        if: inputs.stage == 'render'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          ids="$(python -m mind_untied.auto_episode chapters --plan mind_output/plan.json --work mind_output)"
+          for id in $ids; do
+            [[ "$id" =~ ^m[0-9]{2}$ ]] || exit 2
+            set +e
+            bash scripts/mind_private_checkpoint.sh get "voice-$id" tar "/tmp/$id.tar"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then
+              test "$(tar -tf "/tmp/$id.tar" | sort)" = "$(printf '%s\n' "voice/$id.json" "voice/$id.wav" | sort)"
+              tar -xf "/tmp/$id.tar" -C mind_output
+              python -m mind_untied.auto_episode verify-one --plan mind_output/plan.json --work mind_output --chapter "$id"
+            elif [ "$rc" -eq 1 ]; then
+              set +e
+              bash scripts/mind_private_checkpoint.sh get "attempt-$id" txt "/tmp/attempt-$id.txt"
+              attempt_rc=$?
+              set -e
+              if [ "$attempt_rc" -ne 1 ]; then echo "Chapter $id may already have been generated; HOLD instead of repeating voice credits.";exit 1;fi
+              printf 'voice request started\n' > "/tmp/attempt-$id.txt"
+              bash scripts/mind_private_checkpoint.sh put "attempt-$id" txt "/tmp/attempt-$id.txt"
+              python -u -m mind_untied.auto_episode prep-one --plan mind_output/plan.json --work mind_output --chapter "$id" > "/tmp/mind-voice-$id.log" 2>&1
+              tar -cf "/tmp/$id.tar" -C mind_output "voice/$id.wav" "voice/$id.json"
+              bash scripts/mind_private_checkpoint.sh put "voice-$id" tar "/tmp/$id.tar"
+              echo "Chapter $id generated and SHA256 read-back verified."
+            else
+              echo "Chapter $id checkpoint corrupt/unavailable; HOLD without synthesis.";exit 1
+            fi
+          done
+          python -m mind_untied.auto_episode validate --plan mind_output/plan.json --work mind_output > /tmp/mind-duration.log 2>&1
+      - name: Local hash-pinned Hindi ASR
+        if: inputs.stage == 'render'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          pip install -q --disable-pip-version-check 'faster-whisper>=1.1,<2' 'huggingface_hub>=0.23,<1'
+          python - <<'PY'
+          from huggingface_hub import snapshot_download
+          from engine_v72.ms50_timed_cues import ASR_MODEL_ID,ASR_MODEL_REV,ASR_SHA256
+          import pathlib,hashlib,os
+          p=pathlib.Path(snapshot_download(repo_id=ASR_MODEL_ID,revision=ASR_MODEL_REV,allow_patterns=list(ASR_SHA256)))
+          for n,h in ASR_SHA256.items():
+              with (p/n).open("rb") as f:
+                  if hashlib.file_digest(f,"sha256").hexdigest()!=h:raise ValueError("ASR checksum mismatch")
+          with open(os.environ["GITHUB_ENV"],"a") as f:f.write("MS50_ASR_MODEL_DIR="+str(p)+"\n")
+          PY
+      - name: Render measured visual cues and approved vault music
+        if: inputs.stage == 'render'
+        run: |
+          set -euo pipefail
+          set +e
+          python -u -m mind_untied.auto_episode render --plan mind_output/plan.json --work mind_output > /tmp/mind-render.log 2>&1
+          rc=$?
+          set -e
+          grep -E '^\[MIND UNTIED\] (voice chapter=m[0-9]+ seconds=[0-9]+\.[0-9]+|ASR chapter=m[0-9]+ shots=[0-9]+|shot=[0-9]+ source=[a-z_]+)$' /tmp/mind-render.log || true
+          echo "Private render status: $rc";exit "$rc"
+      - name: Preserve private diagnostics and measured alignment
+        if: always() && inputs.stage == 'render'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CHECKPOINT:-}" ] || [ ! -d mind_output/voice ]; then exit 0;fi
+          if find mind_output/voice -name '*.wav' -print -quit | grep -q .; then
+            tar -cf /tmp/mind-asr.tar -C mind_output voice
+            bash scripts/mind_private_checkpoint.sh put "asr-$GITHUB_RUN_ID-${GITHUB_RUN_ATTEMPT}" tar /tmp/mind-asr.tar
+          fi
+          for file in alignment_hold preflight_hold; do
+            if [ -f "mind_output/$file.json" ]; then bash scripts/mind_private_checkpoint.sh put "$file-$GITHUB_RUN_ID-${GITHUB_RUN_ATTEMPT}" json "mind_output/$file.json";fi
+          done
+      - name: Validate and publish only to private release for review
+        if: inputs.stage == 'render'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$PVT" --jq .private)" = true
+          python -m mind_untied.auto_episode package --plan mind_output/plan.json --work mind_output > /tmp/mind-qc.log 2>&1
+          tag="mind-auto-render-$GITHUB_RUN_ID-${GITHUB_RUN_ATTEMPT}"
+          gh release view "$tag" -R "$PVT" >/dev/null 2>&1 ||
+            gh release create "$tag" -R "$PVT" --target "$PIN" --prerelease --title 'MIND UNTIED private video review' --notes 'Check contact sheet and QC before upload; no YouTube publishing.'
+          gh release upload "$tag" mind_output/MIND_UNTIED_1080p.zip mind_output/QC.json mind_output/contact_sheet.jpg -R "$PVT"
+          mkdir -p /tmp/mind-final-verify
+          gh release download "$tag" -R "$PVT" -p MIND_UNTIED_1080p.zip -D /tmp/mind-final-verify
+          cmp mind_output/MIND_UNTIED_1080p.zip /tmp/mind-final-verify/MIND_UNTIED_1080p.zip
+          echo 'Private ZIP uploaded and byte-identical on readback.'
