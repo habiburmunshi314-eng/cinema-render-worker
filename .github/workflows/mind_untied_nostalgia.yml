@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 env:
   PVT: habiburmunshi314-eng/content-factory-cloud
-  PIN: 2a8579412ab37757b57bab8c41c36435d5801388
+  PIN: c778abf92da57f932ef6f74e82f737b894f1db7e
   FUTURE_PIN: bf68cfcc86a52aae8a869291e39070fb64c4cb43
   SOURCE_TAG: mind-untied-nostalgia-20270101
   RESULT_TAG: mind-untied-nostalgia-110x-20270101
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 2a8579412ab37757b57bab8c41c36435d5801388
+          ref: c778abf92da57f932ef6f74e82f737b894f1db7e
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
           fetch-depth: 1
