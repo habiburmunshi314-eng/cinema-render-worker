@@ -40,7 +40,7 @@ concurrency:
   cancel-in-progress: false
 env:
   PVT: habiburmunshi314-eng/content-factory-cloud
-  PIN: cc9f372e0d771a0fcb4a2108aaa6f63a5c825e27
+  PIN: bf68cfcc86a52aae8a869291e39070fb64c4cb43
   REQUEST_REF: mind-untied-requests
   PYTHONUNBUFFERED: '1'
   MS50_ASR_LANGUAGE: hi
@@ -53,7 +53,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: cc9f372e0d771a0fcb4a2108aaa6f63a5c825e27
+          ref: bf68cfcc86a52aae8a869291e39070fb64c4cb43
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
           fetch-depth: 1
@@ -71,7 +71,8 @@ jobs:
           bash scripts/ci_fast_setup.sh
           pip install -q --disable-pip-version-check -r requirements.txt onnxruntime
           python -m unittest discover -s tests -p test_mind_auto_plan.py > /tmp/mind-unit.log 2>&1
-          echo 'Offline topic/script planner tests passed.'
+          python -m unittest discover -s tests -p test_mind_narration_speed.py
+          echo 'Offline topic/script planner and narration speed tests passed.'
           if [ -n "$RESUME_TAG" ]; then
             [[ "$RESUME_TAG" =~ ^mind-auto-[0-9]+$ ]] || exit 2
             tag="$RESUME_TAG"
