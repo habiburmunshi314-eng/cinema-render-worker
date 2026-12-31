@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: false
 env:
   PVT: habiburmunshi314-eng/content-factory-cloud
-  PIN: a12645ae7f32ab8c9a1049234f194ecd438ef436
-  CHECKPOINT: mind-untied-nostalgia-checkpoint-20270101
+  PIN: a4e4d3e7a78f7ac71ffdcd8fa888093d2578bfd0
+  CHECKPOINT: mind-untied-nostalgia-voice-v2
   RESULT_TAG: mind-untied-nostalgia-20270101
   PYTHONUNBUFFERED: '1'
   MS50_ASR_LANGUAGE: hi
@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: a12645ae7f32ab8c9a1049234f194ecd438ef436
+          ref: a4e4d3e7a78f7ac71ffdcd8fa888093d2578bfd0
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
           fetch-depth: 1
@@ -45,21 +45,45 @@ jobs:
           python -m mind_untied.pilot --plan mind_untied/nostalgia_episode.json > /tmp/mind-plan.log 2>&1
           mkdir -p mind_output/voice
           echo 'Private plan and original illustrations validated.'
-      - name: Restore all eight exact saved chapter voices (zero TTS)
+      - name: Verify immutable plan and every individual chapter checkpoint
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -euo pipefail
           test "$(gh api repos/$PVT --jq .private)" = true
-          gh release view "$CHECKPOINT" -R "$PVT" --json assets --jq '[.assets[]|{name,size}]'
-          for try in 1 2 3; do
-            if gh release download "$CHECKPOINT" -R "$PVT" -p narration_checkpoint.tar -D /tmp --clobber; then break; fi
-            sleep 4
+          gh release view "$CHECKPOINT" -R "$PVT" >/dev/null 2>&1 || gh release create "$CHECKPOINT" -R "$PVT" --target "$PIN" --prerelease --title 'MIND UNTIED immutable voice backup v2' --notes 'Private episode chapter checkpoints. No overwrites.'
+          test "$(gh release view "$CHECKPOINT" -R "$PVT" --json targetCommitish --jq .targetCommitish)" = "$PIN"
+          bash scripts/mind_private_checkpoint.sh put plan json mind_untied/nostalgia_episode.json
+          for id in n01 n02 n03 n04 n05 n06 n07 n08; do
+            set +e
+            bash scripts/mind_private_checkpoint.sh get "voice-$id" tar "/tmp/$id.tar"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then
+              test "$(tar -tf "/tmp/$id.tar" | sort)" = "$(printf '%s\n' "voice/$id.json" "voice/$id.wav" | sort)"
+              tar -xf "/tmp/$id.tar" -C mind_output
+              python -m mind_untied.nostalgia_worker verify-one mind_output "$id"
+              echo "Chapter $id restored and verified; no synthesis."
+            elif [ "$rc" -eq 1 ]; then
+              set +e
+              bash scripts/mind_private_checkpoint.sh get "attempt-$id" txt "/tmp/attempt-$id.txt"
+              marker_rc=$?
+              set -e
+              if [ "$marker_rc" -ne 1 ]; then echo "Chapter $id has a prior or unavailable attempt marker. HOLD; do not duplicate voice.";exit 1;fi
+              printf 'voice request started\n' > "/tmp/attempt-$id.txt"
+              bash scripts/mind_private_checkpoint.sh put "attempt-$id" txt "/tmp/attempt-$id.txt"
+              python -u -m mind_untied.nostalgia_worker prep-one mind_output "$id" > "/tmp/mind-voice-$id.log" 2>&1
+              tar -cf "/tmp/$id.tar" -C mind_output "voice/$id.wav" "voice/$id.json"
+              bash scripts/mind_private_checkpoint.sh put "voice-$id" tar "/tmp/$id.tar"
+              grep -E '^\[MIND UNTIED\] voice chapter=n[0-9]+ seconds=[0-9]+\.[0-9]+$' "/tmp/mind-voice-$id.log" || true
+              echo "Chapter $id generated and private SHA256 read-back verified."
+            else
+              echo "Chapter $id backup unavailable or corrupt; HOLD without synthesis.";exit 1
+            fi
           done
-          test -s /tmp/narration_checkpoint.tar
-          tar -xf /tmp/narration_checkpoint.tar -C mind_output
-          test "$(find mind_output/voice -name 'n*.wav' | wc -l)" -eq 8
-          echo 'All eight existing chapters restored; synthesis disabled.'
+          python -m mind_untied.nostalgia_worker validate-saved mind_output > /tmp/mind-duration.log 2>&1
       - name: Provision hash-pinned multilingual word timing
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -85,30 +109,30 @@ jobs:
           grep -E '^\[MIND UNTIED\] (voice chapter=n[0-9]+ seconds=[0-9]+\.[0-9]+|ASR chapter=n[0-9]+ shots=[0-9]+|shot=[0-9]+ source=[a-z_]+)$' /tmp/mind-render.log || true
           echo "Render exit status $rc"
           exit "$rc"
-      - name: Save private validated audio and diagnostics for reuse
+      - name: Preserve measured timing and private diagnostics without replacement
         if: always()
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
         run: |
           set -euo pipefail
           test "$(gh api repos/$PVT --jq .private)" = true
+          if ! gh release view "$CHECKPOINT" -R "$PVT" >/dev/null 2>&1; then exit 0;fi
           if [ -d mind_output/voice ] && find mind_output/voice -name '*.wav' -print -quit | grep -q .; then
-            tar -cf "/tmp/asr_checkpoint-${{ github.run_id }}.tar" -C mind_output voice
-            gh release view "$CHECKPOINT" -R "$PVT" >/dev/null 2>&1 || gh release create "$CHECKPOINT" -R "$PVT" --target "$PIN" --prerelease --title 'MIND UNTIED private narration checkpoint' --notes 'Private episode voice recovery.'
-            gh release upload "$CHECKPOINT" "/tmp/asr_checkpoint-${{ github.run_id }}.tar" -R "$PVT"
-            for f in mind_output/alignment_hold.json mind_output/preflight_hold.json; do
-              [ ! -f "$f" ] || gh release upload "$CHECKPOINT" "$f" -R "$PVT" --clobber
-            done
-            for n in render; do
-              f="/tmp/mind-$n.log"
-              if [ -f "$f" ]; then
-                # Strictly private diagnostics; remove common credential/key strings and lines containing credential names.
-                sed -E '/(API_KEY|GEMINI_KEYS_POOL|HF_TOKEN|Authorization:|Bearer |[Pp]assword)/d; s/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' "$f" > "/tmp/mind-$n-diagnostics.txt"
-                mv "/tmp/mind-$n-diagnostics.txt" "/tmp/mind-$n-diagnostics-${{ github.run_id }}.txt"
-                gh release upload "$CHECKPOINT" "/tmp/mind-$n-diagnostics-${{ github.run_id }}.txt" -R "$PVT"
-              fi
-            done
+            tar -cf /tmp/mind-asr.tar -C mind_output voice
+            bash scripts/mind_private_checkpoint.sh put "asr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tar /tmp/mind-asr.tar
           fi
+          for stem in alignment_hold preflight_hold; do
+            if [ -f "mind_output/$stem.json" ]; then
+              bash scripts/mind_private_checkpoint.sh put "$stem-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" json "mind_output/$stem.json"
+            fi
+          done
+          for f in /tmp/mind-voice-*.log /tmp/mind-render.log /tmp/mind-duration.log; do
+            if [ -f "$f" ]; then
+              name="$(basename "$f" .log)"
+              sed -E '/(API_KEY|GEMINI_KEYS_POOL|HF_TOKEN|Authorization:|Bearer |[Pp]assword)/d; s/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' "$f" > "/tmp/$name-private.txt"
+              bash scripts/mind_private_checkpoint.sh put "$name-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" txt "/tmp/$name-private.txt"
+            fi
+          done
       - name: Validate full MP4 and package private release
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
@@ -117,5 +141,9 @@ jobs:
           test "$(gh api repos/$PVT --jq .private)" = true
           python -m mind_untied.nostalgia_worker package mind_output > /tmp/mind-qc.log 2>&1
           gh release view "$RESULT_TAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$RESULT_TAG" -R "$PVT" --target "$PIN" --prerelease --title 'MIND UNTIED Nostalgia | private review' --notes 'Private 6–7 minute episode with BGM; review before upload.'
-          gh release upload "$RESULT_TAG" mind_output/MIND_UNTIED_Nostalgia_1080p.zip mind_output/QC.json mind_output/contact_sheet.jpg -R "$PVT" --clobber
+          gh release upload "$RESULT_TAG" mind_output/MIND_UNTIED_Nostalgia_1080p.zip mind_output/QC.json mind_output/contact_sheet.jpg -R "$PVT"
+          mkdir -p /tmp/mind-final-verify
+          gh release download "$RESULT_TAG" -R "$PVT" -p MIND_UNTIED_Nostalgia_1080p.zip -D /tmp/mind-final-verify
+          cmp mind_output/MIND_UNTIED_Nostalgia_1080p.zip /tmp/mind-final-verify/MIND_UNTIED_Nostalgia_1080p.zip
+          echo 'Private final ZIP read-back verified.'
           gh release view "$RESULT_TAG" -R "$PVT" --json assets --jq '[.assets[]|{name,size}]'
