@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 env:
   PVT: habiburmunshi314-eng/content-factory-cloud
-  PIN: b99820cea276511c1853d7754c8e32aaa40365ab
+  PIN: a12645ae7f32ab8c9a1049234f194ecd438ef436
   CHECKPOINT: mind-untied-nostalgia-checkpoint-20270101
   RESULT_TAG: mind-untied-nostalgia-20270101
   PYTHONUNBUFFERED: '1'
@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: b99820cea276511c1853d7754c8e32aaa40365ab
+          ref: a12645ae7f32ab8c9a1049234f194ecd438ef436
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
           fetch-depth: 1
@@ -45,39 +45,21 @@ jobs:
           python -m mind_untied.pilot --plan mind_untied/nostalgia_episode.json > /tmp/mind-plan.log 2>&1
           mkdir -p mind_output/voice
           echo 'Private plan and original illustrations validated.'
-      - name: Create or reuse chapter narration
-        env:
-          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
-          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          set -euo pipefail
-          if gh release view "$CHECKPOINT" -R "$PVT" >/dev/null 2>&1; then
-            gh release download "$CHECKPOINT" -R "$PVT" -p narration_checkpoint.tar -D /tmp --clobber || true
-            if [ -f /tmp/narration_checkpoint.tar ]; then
-              tar -xf /tmp/narration_checkpoint.tar -C mind_output
-              echo 'Reused private narration checkpoint.'
-            fi
-          fi
-          set +e
-          python -u -m mind_untied.nostalgia_worker prep mind_output > /tmp/mind-voice.log 2>&1
-          rc=$?
-          set -e
-          grep -E '^\[MIND UNTIED\] voice chapter=n[0-9]+ seconds=[0-9]+\.[0-9]+$' /tmp/mind-voice.log || true
-          echo "Narration preparation exit status $rc"
-          exit "$rc"
-      - name: Preserve private voice checkpoint
-        if: always()
+      - name: Restore all eight exact saved chapter voices (zero TTS)
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
         run: |
           set -euo pipefail
           test "$(gh api repos/$PVT --jq .private)" = true
-          if [ -d mind_output/voice ] && find mind_output/voice -name '*.wav' -print -quit | grep -q .; then
-            tar -cf /tmp/narration_checkpoint.tar -C mind_output voice
-            gh release view "$CHECKPOINT" -R "$PVT" >/dev/null 2>&1 || gh release create "$CHECKPOINT" -R "$PVT" --target "$PIN" --prerelease --title 'MIND UNTIED private narration checkpoint' --notes 'Private episode voice recovery; not for publishing.'
-            gh release upload "$CHECKPOINT" /tmp/narration_checkpoint.tar -R "$PVT" --clobber
-          fi
+          gh release view "$CHECKPOINT" -R "$PVT" --json assets --jq '[.assets[]|{name,size}]'
+          for try in 1 2 3; do
+            if gh release download "$CHECKPOINT" -R "$PVT" -p narration_checkpoint.tar -D /tmp --clobber; then break; fi
+            sleep 4
+          done
+          test -s /tmp/narration_checkpoint.tar
+          tar -xf /tmp/narration_checkpoint.tar -C mind_output
+          test "$(find mind_output/voice -name 'n*.wav' | wc -l)" -eq 8
+          echo 'All eight existing chapters restored; synthesis disabled.'
       - name: Provision hash-pinned multilingual word timing
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -97,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           set +e
-          python -u -m mind_untied.pilot --plan mind_untied/nostalgia_episode.json --work mind_output --render > /tmp/mind-render.log 2>&1
+          python -u -m mind_untied.nostalgia_worker resume mind_output > /tmp/mind-render.log 2>&1
           rc=$?
           set -e
           grep -E '^\[MIND UNTIED\] (voice chapter=n[0-9]+ seconds=[0-9]+\.[0-9]+|ASR chapter=n[0-9]+ shots=[0-9]+|shot=[0-9]+ source=[a-z_]+)$' /tmp/mind-render.log || true
@@ -111,18 +93,19 @@ jobs:
           set -euo pipefail
           test "$(gh api repos/$PVT --jq .private)" = true
           if [ -d mind_output/voice ] && find mind_output/voice -name '*.wav' -print -quit | grep -q .; then
-            tar -cf /tmp/narration_checkpoint.tar -C mind_output voice
+            tar -cf "/tmp/asr_checkpoint-${{ github.run_id }}.tar" -C mind_output voice
             gh release view "$CHECKPOINT" -R "$PVT" >/dev/null 2>&1 || gh release create "$CHECKPOINT" -R "$PVT" --target "$PIN" --prerelease --title 'MIND UNTIED private narration checkpoint' --notes 'Private episode voice recovery.'
-            gh release upload "$CHECKPOINT" /tmp/narration_checkpoint.tar -R "$PVT" --clobber
+            gh release upload "$CHECKPOINT" "/tmp/asr_checkpoint-${{ github.run_id }}.tar" -R "$PVT"
             for f in mind_output/alignment_hold.json mind_output/preflight_hold.json; do
               [ ! -f "$f" ] || gh release upload "$CHECKPOINT" "$f" -R "$PVT" --clobber
             done
-            for n in voice render; do
+            for n in render; do
               f="/tmp/mind-$n.log"
               if [ -f "$f" ]; then
                 # Strictly private diagnostics; remove common credential/key strings and lines containing credential names.
                 sed -E '/(API_KEY|GEMINI_KEYS_POOL|HF_TOKEN|Authorization:|Bearer |[Pp]assword)/d; s/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' "$f" > "/tmp/mind-$n-diagnostics.txt"
-                gh release upload "$CHECKPOINT" "/tmp/mind-$n-diagnostics.txt" -R "$PVT" --clobber
+                mv "/tmp/mind-$n-diagnostics.txt" "/tmp/mind-$n-diagnostics-${{ github.run_id }}.txt"
+                gh release upload "$CHECKPOINT" "/tmp/mind-$n-diagnostics-${{ github.run_id }}.txt" -R "$PVT"
               fi
             done
           fi
