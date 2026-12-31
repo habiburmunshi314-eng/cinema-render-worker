@@ -1,4 +1,4 @@
-name: MIND UNTIED private timing diagnostics
+name: MIND UNTIED saved-voice visual resume
 on:
   push:
     branches: [mind-untied-nostalgia-20270101]
@@ -11,41 +11,101 @@ concurrency:
   cancel-in-progress: false
 env:
   PVT: habiburmunshi314-eng/content-factory-cloud
-  PIN: a4e4d3e7a78f7ac71ffdcd8fa888093d2578bfd0
+  PIN: c574bc27dbdc50c6a68b9ed07f5fcf2eb4675335
   CHECKPOINT: mind-untied-nostalgia-voice-v2
+  RESULT_TAG: mind-untied-nostalgia-20270101
+  PYTHONUNBUFFERED: '1'
+  MS50_ASR_LANGUAGE: hi
+  MS50_ASR_CACHE_ONLY: '1'
 jobs:
-  inspect:
+  episode:
     if: github.actor == 'habiburmunshi314-eng'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: a4e4d3e7a78f7ac71ffdcd8fa888093d2578bfd0
+          ref: c574bc27dbdc50c6a68b9ed07f5fcf2eb4675335
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
           fetch-depth: 1
-      - name: Save measured timing review data to isolated private branch
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify private checkout and prepare episode assets
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
         run: |
           set -euo pipefail
           test "$(gh api repos/$PVT --jq .private)" = true
           test "$(git rev-parse HEAD)" = "$PIN"
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check -r requirements.txt onnxruntime 'faster-whisper>=1.1,<2' 'huggingface_hub>=0.23,<1'
+          python -m mind_untied.nostalgia_worker assets
+          python -m mind_untied.pilot --plan mind_untied/nostalgia_episode.json > /tmp/mind-plan.log 2>&1
+          mkdir -p mind_output/voice
+          echo 'Private plan and original illustrations validated.'
+      - name: Restore exact eight previously verified voices and measured word streams
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
           bash scripts/mind_private_checkpoint.sh get asr-53028486107-1 tar /tmp/mind-asr.tar
-          bash scripts/mind_private_checkpoint.sh get alignment_hold-53028486107-1 json /tmp/hold.json
           python - <<'PY'
-          import tarfile, json, hashlib, re, base64
+          import tarfile, re, pathlib
+          expected={f"voice/n{i:02d}{suffix}" for i in range(1,9) for suffix in (".wav",".json",".asr.json",".asr_receipt.json")}
           with tarfile.open("/tmp/mind-asr.tar") as t:
-              out={"hold":json.load(open("/tmp/hold.json")),"files":{}}
+              actual={m.name for m in t.getmembers() if m.isfile()}
+              if actual!=expected or any(not (m.isfile() or (m.isdir() and m.name=="voice")) for m in t.getmembers()):raise ValueError("Unexpected archive membership")
               for m in t.getmembers():
-                  if m.isfile() and re.fullmatch(r"voice/n0[1-8]\.(?:asr|asr_receipt|json)(?:\.json)?",m.name):
-                      b=t.extractfile(m).read()
-                      out["files"][m.name]={"sha256":hashlib.sha256(b).hexdigest(),"data":json.loads(b)}
-              raw=json.dumps(out,ensure_ascii=False,indent=2).encode()
-              req={"message":"Preserve measured Nostalgia alignment diagnostics [skip ci]","branch":"mind-untied-nostalgia-20270101","content":base64.b64encode(raw).decode()}
-              open("/tmp/req.json","w").write(json.dumps(req))
-              print("Measured timing files available:",len(out["files"]))
+                  if m.isfile():
+                      dest=pathlib.Path("mind_output")/m.name
+                      with dest.open("xb") as out:
+                          import shutil
+                          shutil.copyfileobj(t.extractfile(m),out)
           PY
-          gh api -X PUT "repos/$PVT/contents/mind_untied/recovery/nostalgia_asr_53028486107.json" --input /tmp/req.json --jq '.commit.sha'
+          python -m mind_untied.nostalgia_worker validate-saved mind_output
+          echo 'Verified all eight exact saved voices; TTS disabled.'
+      - name: Render vintage episode with measured cues and approved BGM
+        run: |
+          set -euo pipefail
+          set +e
+          python -u -m mind_untied.nostalgia_worker resume mind_output > /tmp/mind-render.log 2>&1
+          rc=$?
+          set -e
+          grep -E '^\[MIND UNTIED\] (voice chapter=n[0-9]+ seconds=[0-9]+\.[0-9]+|ASR chapter=n[0-9]+ shots=[0-9]+|shot=[0-9]+ source=[a-z_]+)$' /tmp/mind-render.log || true
+          echo "Render exit status $rc"
+          exit "$rc"
+      - name: Preserve private alignment or preflight holds
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          for stem in alignment_hold preflight_hold; do
+            if [ -f "mind_output/$stem.json" ]; then
+              bash scripts/mind_private_checkpoint.sh put "$stem-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" json "mind_output/$stem.json"
+            fi
+          done
+          if [ -f /tmp/mind-render.log ]; then
+            sed -E '/(API_KEY|GEMINI_KEYS_POOL|HF_TOKEN|Authorization:|Bearer |[Pp]assword)/d; s/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/mind-render.log >/tmp/mind-render-private.txt
+            bash scripts/mind_private_checkpoint.sh put "mind-render-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" txt /tmp/mind-render-private.txt
+          fi
+      - name: Validate full MP4 and package private release
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$PVT --jq .private)" = true
+          python -m mind_untied.nostalgia_worker package mind_output > /tmp/mind-qc.log 2>&1
+          gh release view "$RESULT_TAG" -R "$PVT" >/dev/null 2>&1 || gh release create "$RESULT_TAG" -R "$PVT" --target "$PIN" --prerelease --title 'MIND UNTIED Nostalgia | private review' --notes 'Private 6–7 minute episode with BGM; review before upload.'
+          gh release upload "$RESULT_TAG" mind_output/MIND_UNTIED_Nostalgia_1080p.zip mind_output/QC.json mind_output/contact_sheet.jpg -R "$PVT"
+          mkdir -p /tmp/mind-final-verify
+          gh release download "$RESULT_TAG" -R "$PVT" -p MIND_UNTIED_Nostalgia_1080p.zip -D /tmp/mind-final-verify
+          cmp mind_output/MIND_UNTIED_Nostalgia_1080p.zip /tmp/mind-final-verify/MIND_UNTIED_Nostalgia_1080p.zip
+          echo 'Private final ZIP read-back verified.'
+          gh release view "$RESULT_TAG" -R "$PVT" --json assets --jq '[.assets[]|{name,size}]'
