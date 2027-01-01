@@ -1,4 +1,4 @@
-name: Private saved-motion repair budget
+name: Inspect saved private gap frames
 on:
   push:
     branches: ["human-survival-motion-budget-20270101"]
@@ -9,12 +9,15 @@ concurrency:
   group: human-survival-motion-budget-20270101
   cancel-in-progress: false
 jobs:
-  budget:
-    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-motion-budget-20270101' && github.event.head_commit.message == 'Map saved private motion repair intervals' }}
+  inspect:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-motion-budget-20270101' && github.event.head_commit.message == 'Inspect saved gap frames without rerender' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Read private saved ledgers; calculate replacement budget
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Sample original private video and exact protected timeline
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
         run: |
@@ -22,65 +25,101 @@ jobs:
           PVT="habiburmunshi314-eng/content-factory-cloud"
           BR="human-survival-motion-budget-20270101"
           test "$(gh api repos/$PVT --jq .private)" = true
-          test "$(gh api repos/$PVT/git/ref/heads/$BR --jq .object.sha)" = "4058505d4c7dadef84bee75dc91e67310791ec19"
+          test "$(gh api repos/$PVT/git/ref/heads/$BR --jq .object.sha)" = "253ca4a104de3f8d38f53aaa104d47203f7522a7"
           D="$(mktemp -d)"
           trap 'rm -rf "$D"' EXIT
           export D
+          pip -q install numpy Pillow
+          gh release download tmp-matrix-53105388013 -R "$PVT" -p prep_bundle.tar -D "$D" >/dev/null
           for k in 0 1 2 3; do
             gh release download tmp-matrix-53105388013 -R "$PVT" -p "shard_${k}.tar" -D "$D" >/dev/null
           done
           python3 - <<'PY'
-          import collections,json,math,os,pathlib,tarfile
-          d=pathlib.Path(os.environ["D"]); result={"scope":"planned director shots, not actual per-segment receipts; visual verification required before replacement","run":53105388013,"shards":[],"candidates":[]}
-          total=credited=0
+          import base64,collections,json,math,os,pathlib,shutil,subprocess,tarfile
+          import numpy as np
+          from PIL import Image,ImageDraw
+          d=pathlib.Path(os.environ["D"])
+          def member(t,name):
+              rows=[x for x in t.getmembers() if x.isfile() and pathlib.PurePosixPath(x.name).name==name]
+              assert len(rows)==1
+              return rows[0]
+          with tarfile.open(d/"prep_bundle.tar") as t:
+              state=json.load(t.extractfile(member(t,"prep_state.json")))
+          phases=state["phases"]
+          result={"scope":"actual original shard frames sampled; source attribution from director plan, not exact emitted receipt","run":53105388013,"needed_80":4225,"needed_85":5312,"shards":[],"candidates":[]}
+          global_start=0
           for k in range(4):
-            with tarfile.open(d/f"shard_{k}.tar") as t:
-              row=[a for a in t.getmembers() if a.isfile() and pathlib.PurePosixPath(a.name).name==f"shard_{k}.json"]
-              assert len(row)==1 and row[0].size<100000000
-              m=json.load(t.extractfile(row[0]))
-            cov=m["factory_actual_visual_coverage"]; assert cov["status"]==cov["moving_status"]=="verified"
-            frames=cov["total_frames"]; moving=cov["moving_frames"]; assert type(frames) is int and type(moving) is int
-            total+=frames;credited+=moving
-            wins=m["wins"];ev=m["bgm_events"];assert len(wins)==len(ev)
-            events={int(w[0]): (w,e) for w,e in zip(wins,ev)}
-            stat={"shard":k,"total":frames,"credited":moving,"ledger_candidates":0,"candidate_frames":0,"with_shots":0,"source_counts":{}}
-            src=collections.Counter()
-            for diag in m.get("factory_visual_diagnostics",[]):
-              phase=int(diag["phase"]); win,event=events[phase]
-              shots=diag.get("director_shots") or []
-              if not shots:continue
-              stat["with_shots"]+=1;voice=float(event["voice_start_sec"]); n=int(diag["total_frames"])
-              assert shots[0]["start_frame"]==0 and shots[-1]["end_frame"]==n
-              protected=int((diag.get("pre_render") or {}).get("protected_frames") or 0)
-              at=0;cta_start=int(diag.get("example_cta_start_frame",0));cta_end=cta_start+int(diag.get("example_cta_frames",0))
-              for shot in shots:
-                a,b=map(int,(shot["start_frame"],shot["end_frame"]));assert a==at and b>a;at=b
-                source=shot.get("source","")
-                src[source]+=b-a
-                if shot.get("camera")=="source_motion" or not shot.get("spoken") or "generated" in source or not source:continue
-                # Avoid reserved FX, CTA and edit boundaries. The exact existing video still needs sample verification.
-                x,y=max(a+6,protected),min(b-6,n-protected)
-                if x<cta_end and y>cta_start:continue
-                if y-x<30:continue
-                item={"shard":k,"phase":phase,"source":source,"start_frame_in_voice":x,"end_frame_in_voice":y,
-                      "approx_global_start_frame":round(voice*30)+x,"approx_global_end_frame":round(voice*30)+y,
-                      "spoken":shot["spoken"],"subject":shot.get("subject",""),"frames":y-x}
-                result["candidates"].append(item);stat["candidate_frames"]+=y-x;stat["ledger_candidates"]+=1
-            stat["source_counts"]=dict(src);result["shards"].append(stat)
-          assert total==21738 and credited==13166
-          result.update(total_frames=total,credited_frames=credited,minimum_needed=math.ceil(.8*total)-credited,target_needed=math.ceil(.85*total)-credited)
-          result["candidates"].sort(key=lambda x:(-x["frames"],x["shard"],x["phase"]))
-          path=d/"budget.json";path.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
-          print("MOTION_BUDGET_SUMMARY",json.dumps({"needed_80":result["minimum_needed"],"needed_85":result["target_needed"],"candidate_frames":sum(x["frames"] for x in result["candidates"]),"candidate_count":len(result["candidates"]),"shards":[{k:v for k,v in a.items() if k!="source_counts"} for a in result["shards"]]}))
+              with tarfile.open(d/f"shard_{k}.tar") as t:
+                  m=json.load(t.extractfile(member(t,f"shard_{k}.json")))
+                  movie=d/f"shard_{k}.mp4"
+                  with t.extractfile(member(t,f"shard_{k}.mp4")) as a,open(movie,"wb") as b:shutil.copyfileobj(a,b)
+              cov=m["factory_actual_visual_coverage"];frames=cov["total_frames"];moving=cov["moving_frames"];assert cov["status"]==cov["moving_status"]=="verified"
+              pipe=subprocess.run(["ffmpeg","-v","error","-i",str(movie),"-an","-vf","scale=160:90","-pix_fmt","rgb24","-f","rawvideo","-"],capture_output=True,timeout=240,check=True)
+              raw=np.frombuffer(pipe.stdout,dtype=np.uint8).reshape((-1,90,160,3))
+              assert len(raw)==frames
+              wins=m["wins"];events=m["bgm_events"];assert len(wins)==len(events)
+              mapped={int(w[0]):(w,e) for w,e in zip(wins,events)};orig=float(wins[0][2])
+              stat={"shard":k,"frames":frames,"moving":moving,"candidates":0,"candidate_frames":0,"untrimmed_frames":0,"offset_disagreement":round(orig*30-global_start)}
+              rows=[]
+              for diag in m.get("factory_visual_diagnostics",[]):
+                  phase=int(diag["phase"]);win,event=mapped[phase]; n=int(diag["total_frames"]);shots=diag.get("director_shots") or []
+                  if not shots:continue
+                  cfg=phases[phase].get("v93_fx") or {}
+                  lo=36 if cfg.get("punch_card") and n>=270 else 90 if cfg.get("tilted_doc") and n>=360 else 0
+                  hi=n-(45 if cfg.get("red_twist") and n>=300 else 0)
+                  cta0=int(diag.get("example_cta_start_frame",0));cta1=cta0+int(diag.get("example_cta_frames",0))
+                  v0=round((float(event["voice_start_sec"])-orig)*30)
+                  assert v0>=0 and v0+n<=frames+8
+                  at=0
+                  for shot in shots:
+                      a,b=map(int,(shot["start_frame"],shot["end_frame"]));assert a==at and b>a;at=b
+                      if shot.get("source")!="factory_unmatched_gap" or shot.get("camera")=="source_motion":continue
+                      x,y=max(lo,a),min(hi,b)
+                      if x<cta1 and y>cta0:continue
+                      stat["untrimmed_frames"]+=max(y-x,0)
+                      if not shot.get("spoken"):continue
+                      # Two-frame boundary guard; retain 0.6s minimum proven-native slot size.
+                      x+=2;y-=2
+                      if y-x<18:continue
+                      start,end=v0+x,min(v0+y,frames)
+                      if start<0 or end-start<18:continue
+                      samples=np.linspace(start,end-1,5).round().astype(int)
+                      ims=[raw[i] for i in samples]
+                      mean_diffs=[round(float(np.mean(np.abs(ims[j].astype(np.int16)-ims[j-1].astype(np.int16)))),2) for j in range(1,5)]
+                      item={"id":f"S{k}-P{phase}-{x}","shard":k,"phase":phase,"local_start":start,"local_end":end,"global_start":global_start+start,"global_end":global_start+end,
+                            "voice_start":v0,"relative_start":x,"relative_end":y,"frames":end-start,"source":shot["source"],"spoken":shot.get("spoken",""),"subject":shot.get("subject",""),"sample_frames":samples.tolist(),"sample_mean_diffs":mean_diffs}
+                      result["candidates"].append(item);rows.append((item,ims));stat["candidates"]+=1;stat["candidate_frames"]+=end-start
+              # Private five-frame evidence sheets. Never expose them as public artifacts.
+              for p in range(0,len(rows),12):
+                  page=rows[p:p+12]; img=Image.new("RGB",(820,112*len(page)),(20,20,20));draw=ImageDraw.Draw(img)
+                  for i,(item,ims) in enumerate(page):
+                      y=i*112
+                      draw.text((4,y+3),f'{item["id"]} | {item["local_start"]}..{item["local_end"]} | {item["frames"]}f',fill=(255,255,255))
+                      for j,arr in enumerate(ims):img.paste(Image.fromarray(arr),(4+j*163,y+19))
+                  jpg=d/f"gap-evidence-{k}-{p//12}.jpg";img.save(jpg,quality=72,optimize=True)
+                  (d/(jpg.name+".b64")).write_text(base64.b64encode(jpg.read_bytes()).decode(),encoding="ascii")
+              result["shards"].append(stat);global_start+=frames
+              del raw,pipe
+              movie.unlink()
+          assert global_start==21738
+          result["candidate_frames"]=sum(x["frames"] for x in result["candidates"])
+          result["untrimmed_frames"]=sum(x["untrimmed_frames"] for x in result["shards"])
+          (d/"motion-gap-evidence.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+          print("GAP_EVIDENCE_SUMMARY",json.dumps({k:v for k,v in result.items() if k!="candidates"}))
           PY
-          # Private branch only, never public code or artifacts; no raw transcript printed.
-          python3 - <<'PY'
-          import base64,os,json,pathlib
-          d=pathlib.Path(os.environ["D"]); body={"message":"[skip ci] Preserve private motion repair budget","branch":"human-survival-motion-budget-20270101","content":base64.b64encode((d/"budget.json").read_bytes()).decode()}
-          (d/"request.json").write_text(json.dumps(body))
+          for F in "$D"/motion-gap-evidence.json "$D"/gap-evidence-*.jpg.b64; do
+            test -f "$F"
+            export F BR
+            python3 - <<'PY'
+          import base64,json,os,pathlib
+          d=pathlib.Path(os.environ["D"]);f=pathlib.Path(os.environ["F"])
+          (d/"request.json").write_text(json.dumps({"message":"[skip ci] Preserve actual private gap sample proof","branch":os.environ["BR"],"content":base64.b64encode(f.read_bytes()).decode()}))
           PY
-          FILE="diagnostics/human-survival-20270101/motion-repair-budget.json"
-          gh api -X PUT "repos/$PVT/contents/$FILE" --input "$D/request.json" --jq '.commit.sha' > "$D/commit.txt"
-          gh api "repos/$PVT/contents/$FILE?ref=$BR" --jq .content | base64 -d > "$D/readback.json"
-          cmp "$D/budget.json" "$D/readback.json"
-          echo "VERIFIED_PRIVATE_BUDGET_COMMIT=$(cat "$D/commit.txt") NEW_TTS=0 NEW_RENDER=0"
+            NAME="$(basename "$F")"
+            FILE="diagnostics/human-survival-20270101/$NAME"
+            gh api -X PUT "repos/$PVT/contents/$FILE" --input "$D/request.json" --jq '.commit.sha' > "$D/commit.txt"
+            gh api "repos/$PVT/contents/$FILE?ref=$BR" --jq .content | base64 -d > "$D/readback.bin"
+            cmp "$F" "$D/readback.bin"
+            echo "VERIFIED_PRIVATE_EVIDENCE=$NAME COMMIT=$(cat "$D/commit.txt")"
+          done
+          echo "SAVED_GAP_EVIDENCE_PASS NEW_TTS=0 NEW_RENDER=0"
