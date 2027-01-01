@@ -1,4 +1,4 @@
-name: Private Iceberg production
+name: Private Iceberg visual-only recovery
 on:
   push:
     branches: ["human-survival-iceberg-20270101"]
@@ -6,15 +6,15 @@ on:
 permissions:
   contents: read
 env:
-  FACTORY_SOURCE: 'd359bac4b6e2da5567c49a3cde91445fe47f1af6'
+  FACTORY_SOURCE: 'f66e0b0aa688d75acd3f0291dd4dca0318f9d627'
   FORMAT_TYPE: '1'
   DURATION_MODE: '1'
 concurrency:
-  group: original-human-survival-iceberg-20270101
+  group: no-generated-photo-human-survival
   cancel-in-progress: false
 jobs:
   prep_master:
-    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-iceberg-20270101' && github.event.head_commit.message == 'Run verified private Iceberg episode B' }}
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-iceberg-20270101' && github.event.head_commit.message == 'Validate disabled generated photos and reuse verified narration' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     outputs:
@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 'd359bac4b6e2da5567c49a3cde91445fe47f1af6'
+          ref: 'f66e0b0aa688d75acd3f0291dd4dca0318f9d627'
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           fetch-depth: 1
       - uses: actions/setup-python@v5
@@ -33,21 +33,13 @@ jobs:
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-cf-pip-v102
-      - name: Prepare locked 15 cases and checkpoint voice
+      - name: Verify disabled photo routes and reuse original private narration
         id: bus
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
           PYTHONUNBUFFERED: '1'
-          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HF_TOKENS_POOL: ${{ secrets.HF_TOKENS_POOL }}
-          HF_ACTIVE_ROUTE: ${{ secrets.HF_ACTIVE_ROUTE }}
-          CF_WORKERS_POOL: ${{ secrets.CF_WORKERS_POOL }}
         run: |
-          set -e
+          set -euo pipefail
           PVT="habiburmunshi314-eng/content-factory-cloud"
           test "$(gh api repos/$PVT --jq .private)" = true
           test "$(git rev-parse HEAD)" = "$FACTORY_SOURCE"
@@ -72,47 +64,47 @@ jobs:
           echo "tag=$BTAG" >> "$GITHUB_OUTPUT"
           bash scripts/ci_fast_setup.sh
           pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
-          # Never regenerate previously checkpointed audio on a retry.
-          if ! gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1; then
-            gh release create "$BTAG" -R "$PVT" --target "$FACTORY_SOURCE" --prerelease --title "Private Bus $BTAG" --notes "Private production checkpoints"
-          fi
-          ASSETS="$(gh release view "$BTAG" -R "$PVT" --json assets --jq '.assets[].name')"
-          if printf '%s\n' "$ASSETS" | grep -Fx prep_bundle.tar >/dev/null && printf '%s\n' "$ASSETS" | grep -Fx prep_ready.txt >/dev/null; then
-            echo "DISCOVERY_PREP_REUSED=1"
-            exit 0
-          fi
-          if printf '%s\n' "$ASSETS" | grep -Ex 'prep_(attempt.txt|bundle.tar)' >/dev/null; then
-            echo "DISCOVERY_PREP_HELD_FOR_SELECTIVE_RECOVERY"
-            exit 1
-          fi
-          printf 'Verified source %s\n' "$FACTORY_SOURCE" > prep_attempt.txt
-          upload_verified "$BTAG" prep_attempt.txt
-          mkdir -p private_discovery
-          for FILE in locked_script.json locked_prep.py; do
-            cp "diagnostics/human-survival-20270101/$FILE" "private_discovery/$FILE"
+          python3 -m compileall -q engine_v72 matrix_v85.py
+          for t in test_generated_still_policy.py test_factory_native_visuals.py test_future_visual_selection.py test_historical_knowledge_motion.py test_factory_visual_coverage.py; do
+            if ! python3 -m unittest discover -s tests -p "$t" >/tmp/factory-regression.log 2>&1; then
+              sed -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/factory-regression.log | tail -n 55
+              exit 1
+            fi
+            grep -E '^Ran [0-9]+ tests|^OK$' /tmp/factory-regression.log
           done
-          set +e
-          PYTHONPATH=. timeout 70m python3 -u private_discovery/locked_prep.py private_discovery/locked_script.json --bundle-dir matrix_bundle 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/discovery_prep.log | awk '/^DISCOVERY_|^PARADOX_|^\[VOICE_PROGRESS\]/{print;fflush()}'
-          Q_RC=${PIPESTATUS[0]}
-          set -e
-          mkdir -p matrix_bundle
-          cp private_discovery/locked_script.json matrix_bundle/discovery_input_script.json
-          rm -rf private_discovery
-          tar -I "gzip -1" -cf prep_bundle.tar matrix_bundle
-
-          upload_verified "$BTAG" prep_bundle.tar
-          echo "DISCOVERY_PRIVATE_CHECKPOINT=$BTAG"
-          if [ "$Q_RC" != "0" ]; then
-            echo "DISCOVERY_PREP_GATE_FAILED=$Q_RC SAVED_CHECKPOINT=$BTAG"
-            exit "$Q_RC"
+          echo "DISABLED_GENERATED_STILLS_TESTS_PASSED"
+          # No TTS and no script generation; retain exact saved private bundle.
+          SOURCE_BUS="tmp-matrix-53096482220"
+          gh release download "$SOURCE_BUS" -R "$PVT" -p prep_ready.txt
+          grep -F 'd359bac4b6e2da5567c49a3cde91445fe47f1af6' prep_ready.txt >/dev/null
+          gh release download "$SOURCE_BUS" -R "$PVT" -p prep_bundle.tar
+          tar -xf prep_bundle.tar
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          b=pathlib.Path("matrix_bundle")
+          state=json.load(open(b/"prep_state.json"))
+          receipts=json.load(open(b/"discovery_voice_receipts.json"))
+          phases=state["phases"]
+          assert len(phases)==len(receipts)==17
+          for ph,r in zip(phases,receipts):
+              assert ph["phase_id"]==r["phase"]
+              f=pathlib.Path(ph["wav_path"])
+              assert f.resolve().is_relative_to(b.resolve()) and hashlib.sha256(f.read_bytes()).hexdigest()==r["sha256"]
+              for k in ("level_callout_wav","level_room_wav"):
+                  if k in r: assert hashlib.sha256(pathlib.Path(ph[k]).read_bytes()).hexdigest()==r[k]
+          print("ORIGINAL_VOICE_SHA_VERIFIED=17; NEW_TTS=0",flush=True)
+          PY
+          if ! gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1; then
+            gh release create "$BTAG" -R "$PVT" --target "$FACTORY_SOURCE" --prerelease --title "Private visual-only recovery checkpoints" --notes "Original voice and prep bundle reused exactly; no generation."
           fi
-          printf 'Verified source %s\n' "$FACTORY_SOURCE" > prep_ready.txt
+          upload_verified "$BTAG" prep_bundle.tar
+          printf 'Original private prep verified, source %s\n' "$FACTORY_SOURCE" > prep_ready.txt
           upload_verified "$BTAG" prep_ready.txt
-          rm -rf matrix_bundle prep_bundle.tar /tmp/discovery_prep.log prep_ready.txt
+          rm -rf matrix_bundle prep_bundle.tar prep_ready.txt
 
 
   render_shard:
-    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-iceberg-20270101' && github.event.head_commit.message == 'Run verified private Iceberg episode B' }}
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-iceberg-20270101' && github.event.head_commit.message == 'Validate disabled generated photos and reuse verified narration' }}
     needs: prep_master
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -124,7 +116,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 'd359bac4b6e2da5567c49a3cde91445fe47f1af6'
+          ref: 'f66e0b0aa688d75acd3f0291dd4dca0318f9d627'
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           fetch-depth: 1
       - uses: actions/setup-python@v5
@@ -188,6 +180,7 @@ jobs:
           tar -xf prep_bundle.tar && rm -f prep_bundle.tar
 
           export FACTORY_VISUAL_RESUME_TAG="$BTAG"
+          # New checkpoint tag: do not reuse any old generated-photo visual shard.
           source scripts/factory_native_setup.sh
 
           OK=0
@@ -210,7 +203,7 @@ jobs:
           rm -rf matrix_bundle "shard_out_${{ matrix.shard }}" "shard_${{ matrix.shard }}.tar" /tmp/shard.log
 
   merge_release:
-    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-iceberg-20270101' && github.event.head_commit.message == 'Run verified private Iceberg episode B' }}
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-iceberg-20270101' && github.event.head_commit.message == 'Validate disabled generated photos and reuse verified narration' }}
     needs: [prep_master, render_shard]
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -218,7 +211,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 'd359bac4b6e2da5567c49a3cde91445fe47f1af6'
+          ref: 'f66e0b0aa688d75acd3f0291dd4dca0318f9d627'
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           fetch-depth: 0
       - uses: actions/setup-python@v5
@@ -285,18 +278,22 @@ jobs:
           fin=json.load(open(fs[0]))["final"]
           print("DISCOVERY_MOVING_COVERAGE",json.dumps({k:fin.get(k) for k in ("status","moving_status","moving_percent","native_3d_percent","moving_frames","moving_counts","total_frames")}))
           counts={}
+          no_ai=[]
           for file in glob.glob("all_shards/**/shard_*.json",recursive=True):
-              for x in json.load(open(file)).get("factory_visual_diagnostics",[]):
+              report=json.load(open(file))
+              no_ai.append(report.get("factory_generated_still_count",-1))
+              for x in report.get("factory_visual_diagnostics",[]):
                   if x.get("phase") in range(1,16):
-                      counts[int(x["phase"])]=sum(int(x.get(k,0)) for k in ("rendered","stockcake_rendered","mantissa_rendered","optional_2d_rendered"))
+                      counts[int(x["phase"])]=sum(int(x.get(k,0)) for k in ("rendered","stockcake_rendered","mantissa_rendered","optional_2d_rendered","shared_style_rendered","knowledge_motion_rendered"))
           missing=[i for i in range(1,16) if not counts.get(i)]
           info=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration:stream=codec_type,width,height,r_frame_rate","-of","json",str(vid)]))
           print("DISCOVERY_FINAL_VIDEO",json.dumps(info))
           print("DISCOVERY_CASE_MOTION",json.dumps({"covered":15-len(missing),"missing":missing,"counts":counts}))
           d=float(info["format"]["duration"])
           v=next(x for x in info["streams"] if x["codec_type"]=="video")
-          ok=fin.get("status")=="verified" and fin.get("moving_status")=="verified" and (fin.get("moving_percent") or 0)>=80 and not missing and 600<=d<=840 and v["width"]==1920 and v["height"]==1080 and v["r_frame_rate"]=="30/1" and any(x["codec_type"]=="audio" for x in info["streams"])
-          (p/"HUMAN_FINAL_QA.json").write_text(json.dumps({"pass":ok,"duration":d,"coverage":fin,"missing_moving_cases":missing,"case_motion_counts":counts,"video":vid.name},indent=2))
+          print("GENERATED_STILL_SHARD_COUNTS",no_ai)
+          ok=len(no_ai)==4 and all(x==0 for x in no_ai) and fin.get("status")=="verified" and fin.get("moving_status")=="verified" and (fin.get("moving_percent") or 0)>=80 and not missing and 600<=d<=840 and v["width"]==1920 and v["height"]==1080 and v["r_frame_rate"]=="30/1" and any(x["codec_type"]=="audio" for x in info["streams"])
+          (p/"HUMAN_FINAL_QA.json").write_text(json.dumps({"pass":ok,"duration":d,"coverage":fin,"generated_still_counts":no_ai,"missing_moving_cases":missing,"case_motion_counts":counts,"video":vid.name},indent=2))
           pathlib.Path("/tmp/human_gate").write_text("1" if ok else "0")
           print("HUMAN_FINAL_QA_PASS",int(ok))
           PY
@@ -307,7 +304,7 @@ jobs:
           git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
           sleep 2
           for r in 1 2 3 4 5 6; do
-            if gh release view "$RTAG_OUT" -R "$PVT" >/dev/null 2>&1 || gh release create "$RTAG_OUT" -R "$PVT" --target "$FACTORY_SOURCE" --title "Matrix Render #${{ github.run_id }}" --notes "Private Iceberg render candidate; see QA report (no publish)"; then
+            if gh release view "$RTAG_OUT" -R "$PVT" >/dev/null 2>&1 || gh release create "$RTAG_OUT" -R "$PVT" --target "$FACTORY_SOURCE" --prerelease --title "Visual-only Iceberg repair #${{ github.run_id }}" --notes "Private candidate: no generated photos; saved narration reused. Check QA before upload."; then
               break
             fi
             sleep $((r*4))
