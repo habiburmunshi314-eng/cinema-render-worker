@@ -1,0 +1,91 @@
+name: Private Factory visual QA regression
+on:
+  push:
+    branches: ["factory-lab-qa-port-20270101"]
+    paths: [".github/workflows/factory-lab-qa-port-20270101.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: factory-lab-qa-port-20270101
+  cancel-in-progress: false
+jobs:
+  seam_regression:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-lab-qa-port-20270101' && github.event.head_commit.message == 'Verify selective private Factory visual QA port' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: '4058505d4c7dadef84bee75dc91e67310791ec19'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify seam, walking, native and generated-still regressions without API calls
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '4058505d4c7dadef84bee75dc91e67310791ec19'
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          python3 -m compileall -q engine_v72 matrix_v85.py tools/brief2mp4
+          for t in test_ms50_visual_seams.py test_ms50_walking_pack.py test_ms50_dec27_visuals.py test_generated_still_policy.py test_factory_native_visuals.py test_future_visual_selection.py test_historical_knowledge_motion.py test_factory_visual_coverage.py; do
+            if ! python3 -m unittest discover -s tests -p "$t" >/tmp/regression.log 2>&1; then
+              echo "FAILED_TEST_FILE=$t"
+              sed -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/regression.log | tail -n 45
+              exit 1
+            fi
+            echo "PASSED_TEST_FILE=$t"
+            grep -E '^Ran [0-9]+ tests|^OK$' /tmp/regression.log
+          done
+          echo "FACTORY_LAB_REGRESSIONS_PASS"
+      - name: Scan saved candidate and inspect private checkpoint metrics
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          test "$(gh api repos/$PVT --jq .private)" = true
+          D="$(mktemp -d)"
+          trap 'rm -rf "$D"' EXIT
+          export D
+          gh release download render-53105388013 -R "$PVT" -p Detective_V72_Render_53105388013.zip -D "$D" >/dev/null
+          python3 - <<'PY'
+          import collections,json,os,pathlib,shutil,zipfile
+          from engine_v72.ms50_visual_seams import motion_report,apply_visual_seam_quality
+          from engine_v72.factory_visual_coverage import motion_release_quality
+          d=pathlib.Path(os.environ["D"]); z=zipfile.ZipFile(d/"Detective_V72_Render_53105388013.zip")
+          mp4=[n for n in z.namelist() if n.endswith("_16x9.mp4")]
+          assert len(mp4)==1
+          with z.open(mp4[0]) as a,open(d/"candidate.mp4","wb") as b: shutil.copyfileobj(a,b)
+          cov=json.loads(z.read(next(n for n in z.namelist() if n.endswith("_VISUAL_COVERAGE.json"))))["final"]
+          frames=[x["total_frames"] for x in cov["shards"]]; joins=[sum(frames[:i])/30 for i in range(1,len(frames))]
+          r=motion_report(d/"candidate.mp4",joins=joins)
+          q=apply_visual_seam_quality(motion_release_quality(cov),r)
+          assert r["measured"] and q["status"]=="HOLD"
+          print("SAVED_REAL_VIDEO_SEAM_QA",json.dumps({"measured":r["measured"],"status":r["status"],"warnings":r["warning_count"],"join_count":len(joins),"motion_gate":q["status"]}))
+          print("PREPARED_SHORT_MP4_COUNT",sum(n.lower().endswith(".mp4") and n!=mp4[0] for n in z.namelist()))
+          PY
+          for k in 0 1 2 3; do
+            gh release download tmp-matrix-53105388013 -R "$PVT" -p "shard_${k}.tar" -D "$D" >/dev/null
+          done
+          python3 - <<'PY'
+          import collections,json,os,pathlib,tarfile
+          d=pathlib.Path(os.environ["D"])
+          counters=collections.Counter(); errors=collections.Counter(); phases=0
+          for k in range(4):
+            with tarfile.open(d/f"shard_{k}.tar") as t:
+              m=[x for x in t.getmembers() if x.isfile() and pathlib.PurePosixPath(x.name).name==f"shard_{k}.json"]
+              assert len(m)==1 and m[0].size<100000000
+              data=json.load(t.extractfile(m[0]))
+            for row in data.get("factory_visual_diagnostics",[]):
+              phases+=1
+              for name,val in row.items():
+                if isinstance(val,int) and not isinstance(val,bool) and (name.endswith(("_rendered","_failed","_attempts")) or name in ("rendered","matches","uncovered_frames","protected","render_failed","exact_rendered","related_rendered")): counters[name]+=val
+              for e in row.get("render_error_types",[]):
+                if isinstance(e,str) and e.isidentifier():errors[e]+=1
+          print("PRIVATE_CHECKPOINT_AGGREGATES",json.dumps({"phase_rows":phases,"counters":dict(counters),"native_error_types":dict(errors)},sort_keys=True))
+          PY
+          echo "FACTORY_LAB_REAL_MEDIA_PASS NEW_TTS=0"
