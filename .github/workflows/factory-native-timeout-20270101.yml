@@ -1,0 +1,40 @@
+name: Verify native timeout and stock keywords
+on:
+  push:
+    branches: ["factory-native-timeout-20270101"]
+    paths: [".github/workflows/factory-native-timeout-20270101.yml"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-native-timeout-20270101' && github.event.head_commit.message == 'Verify bounded visual retry changes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: 'a270b971c09c65711cfcac856e1990a8ab991a64'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify non-network visual regressions
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'a270b971c09c65711cfcac856e1990a8ab991a64'
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          python3 -m py_compile engine_v72/factory_native_visuals.py engine_v72/stockcake_motion_library.py tests/test_native_timeout_stock_keywords.py
+          for t in test_native_timeout_stock_keywords.py test_factory_native_visuals.py test_generated_still_policy.py test_future_visual_selection.py test_factory_visual_coverage.py; do
+            if ! python3 -m unittest discover -s tests -p "$t" >/tmp/regression.log 2>&1; then
+              echo "FAILED_TEST_FILE=$t"
+              tail -n 45 /tmp/regression.log
+              exit 1
+            fi
+            echo "PASSED_TEST_FILE=$t"
+            grep -E '^Ran [0-9]+ tests|^OK$' /tmp/regression.log
+          done
+          echo 'VISUAL_RETRY_REGRESSION_PASS NEW_TTS=0'
