@@ -7,14 +7,14 @@ permissions:
   contents: read
 jobs:
   verify:
-    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-retention-variety-20270101' && github.event.head_commit.message == 'Verify retention and script consistency' }}
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/factory-retention-variety-20270101' && github.event.head_commit.message == 'Verify retention and timing contract' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: '255502d7629ecc755c484038a7c4ec4133fa33aa'
+          ref: 'ad4c7d2772c3fb16d3a07c5680a5af7e20c2e413'
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           fetch-depth: 1
           persist-credentials: false
@@ -24,7 +24,7 @@ jobs:
       - name: Verify offline script and rendering regressions
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = '255502d7629ecc755c484038a7c4ec4133fa33aa'
+          test "$(git rev-parse HEAD)" = 'ad4c7d2772c3fb16d3a07c5680a5af7e20c2e413'
           bash scripts/ci_fast_setup.sh
           pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
           python3 -m compileall -q engine_v72 matrix_v85.py tools/brief2mp4
