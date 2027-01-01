@@ -1,0 +1,320 @@
+name: Private Iceberg production
+on:
+  push:
+    branches: ["human-survival-iceberg-20270101"]
+    paths: [".github/workflows/human-survival-iceberg-20270101.yml"]
+permissions:
+  contents: read
+env:
+  FACTORY_SOURCE: 'd359bac4b6e2da5567c49a3cde91445fe47f1af6'
+  FORMAT_TYPE: '1'
+  DURATION_MODE: '1'
+concurrency:
+  group: original-human-survival-iceberg-20270101
+  cancel-in-progress: false
+jobs:
+  prep_master:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-iceberg-20270101' && github.event.head_commit.message == 'Run verified private Iceberg episode B' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      bus_tag: ${{ steps.bus.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: 'd359bac4b6e2da5567c49a3cde91445fe47f1af6'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-cf-pip-v102
+      - name: Prepare locked 15 cases and checkpoint voice
+        id: bus
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKENS_POOL: ${{ secrets.HF_TOKENS_POOL }}
+          HF_ACTIVE_ROUTE: ${{ secrets.HF_ACTIVE_ROUTE }}
+          CF_WORKERS_POOL: ${{ secrets.CF_WORKERS_POOL }}
+        run: |
+          set -e
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "$FACTORY_SOURCE"
+          upload_verified() {
+            local tag="$1" file="$2" name tmp assets
+            name="$(basename "$file")"
+            for r in 1 2 3; do
+              assets="$(gh release view "$tag" -R "$PVT" --json assets --jq '.assets[].name')" || { sleep 4; continue; }
+              if ! printf '%s\n' "$assets" | grep -Fx "$name" >/dev/null; then
+                gh release upload "$tag" "$file" -R "$PVT" || true
+              fi
+              tmp="$(mktemp -d)"
+              if gh release download "$tag" -R "$PVT" -p "$name" -D "$tmp" && cmp -s "$file" "$tmp/$name"; then
+                rm -rf "$tmp"; echo "VERIFIED_PRIVATE_ASSET=$name"; return 0
+              fi
+              rm -rf "$tmp"
+              sleep 4
+            done
+            echo "PRIVATE_ASSET_UNVERIFIED=$name"; return 1
+          }
+          BTAG="tmp-matrix-${{ github.run_id }}"
+          echo "tag=$BTAG" >> "$GITHUB_OUTPUT"
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          # Never regenerate previously checkpointed audio on a retry.
+          if ! gh release view "$BTAG" -R "$PVT" >/dev/null 2>&1; then
+            gh release create "$BTAG" -R "$PVT" --target "$FACTORY_SOURCE" --prerelease --title "Private Bus $BTAG" --notes "Private production checkpoints"
+          fi
+          ASSETS="$(gh release view "$BTAG" -R "$PVT" --json assets --jq '.assets[].name')"
+          if printf '%s\n' "$ASSETS" | grep -Fx prep_bundle.tar >/dev/null && printf '%s\n' "$ASSETS" | grep -Fx prep_ready.txt >/dev/null; then
+            echo "DISCOVERY_PREP_REUSED=1"
+            exit 0
+          fi
+          if printf '%s\n' "$ASSETS" | grep -Ex 'prep_(attempt.txt|bundle.tar)' >/dev/null; then
+            echo "DISCOVERY_PREP_HELD_FOR_SELECTIVE_RECOVERY"
+            exit 1
+          fi
+          printf 'Verified source %s\n' "$FACTORY_SOURCE" > prep_attempt.txt
+          upload_verified "$BTAG" prep_attempt.txt
+          mkdir -p private_discovery
+          for FILE in locked_script.json locked_prep.py; do
+            cp "diagnostics/human-survival-20270101/$FILE" "private_discovery/$FILE"
+          done
+          set +e
+          PYTHONPATH=. timeout 70m python3 -u private_discovery/locked_prep.py private_discovery/locked_script.json --bundle-dir matrix_bundle 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/discovery_prep.log | awk '/^DISCOVERY_|^PARADOX_|^\[VOICE_PROGRESS\]/{print;fflush()}'
+          Q_RC=${PIPESTATUS[0]}
+          set -e
+          mkdir -p matrix_bundle
+          cp private_discovery/locked_script.json matrix_bundle/discovery_input_script.json
+          rm -rf private_discovery
+          tar -I "gzip -1" -cf prep_bundle.tar matrix_bundle
+
+          upload_verified "$BTAG" prep_bundle.tar
+          echo "DISCOVERY_PRIVATE_CHECKPOINT=$BTAG"
+          if [ "$Q_RC" != "0" ]; then
+            echo "DISCOVERY_PREP_GATE_FAILED=$Q_RC SAVED_CHECKPOINT=$BTAG"
+            exit "$Q_RC"
+          fi
+          printf 'Verified source %s\n' "$FACTORY_SOURCE" > prep_ready.txt
+          upload_verified "$BTAG" prep_ready.txt
+          rm -rf matrix_bundle prep_bundle.tar /tmp/discovery_prep.log prep_ready.txt
+
+
+  render_shard:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-iceberg-20270101' && github.event.head_commit.message == 'Run verified private Iceberg episode B' }}
+    needs: prep_master
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: 'd359bac4b6e2da5567c49a3cde91445fe47f1af6'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-cf-pip-v102
+      - name: Render Parallel Shard ${{ matrix.shard }}/4
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          PYTHONUNBUFFERED: '1'
+          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKENS_POOL: ${{ secrets.HF_TOKENS_POOL }}
+          HF_ACTIVE_ROUTE: ${{ secrets.HF_ACTIVE_ROUTE }}
+          CF_WORKERS_POOL: ${{ secrets.CF_WORKERS_POOL }}
+        run: |
+          set -e
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "$FACTORY_SOURCE"
+          upload_verified() {
+            local tag="$1" file="$2" name tmp assets
+            name="$(basename "$file")"
+            for r in 1 2 3; do
+              assets="$(gh release view "$tag" -R "$PVT" --json assets --jq '.assets[].name')" || { sleep 4; continue; }
+              if ! printf '%s\n' "$assets" | grep -Fx "$name" >/dev/null; then
+                gh release upload "$tag" "$file" -R "$PVT" || true
+              fi
+              tmp="$(mktemp -d)"
+              if gh release download "$tag" -R "$PVT" -p "$name" -D "$tmp" && cmp -s "$file" "$tmp/$name"; then
+                rm -rf "$tmp"; echo "VERIFIED_PRIVATE_ASSET=$name"; return 0
+              fi
+              rm -rf "$tmp"
+              sleep 4
+            done
+            echo "PRIVATE_ASSET_UNVERIFIED=$name"; return 1
+          }
+          BTAG="${{ needs.prep_master.outputs.bus_tag }}"
+          if gh release view "$BTAG" -R "$PVT" --json assets --jq '.assets[].name' | grep -Fx "shard_${{ matrix.shard }}.tar" >/dev/null; then
+            echo "FACTORY_SHARD_ALREADY_SAVED=${{ matrix.shard }}"
+            exit 0
+          fi
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair onnxruntime
+          python3 -c "from engine_v72.stage1_cinema import warmup_stage1_models; warmup_stage1_models()" >/dev/null 2>&1 || true
+
+          DL_OK=0
+          for r in 1 2 3 4; do
+            if gh release download "$BTAG" -R "$PVT" -p "prep_bundle.tar" --clobber 2>/dev/null; then
+              DL_OK=1; break
+            fi
+            sleep 4
+          done
+          test "$DL_OK" = 1
+          tar -xf prep_bundle.tar && rm -f prep_bundle.tar
+
+          export FACTORY_VISUAL_RESUME_TAG="$BTAG"
+          source scripts/factory_native_setup.sh
+
+          OK=0
+          for ATT in 1; do
+            set -o pipefail
+            if PYTHONPATH=. python3 -u matrix_v85.py --mode shard --bundle-dir matrix_bundle --shard-dir "shard_out_${{ matrix.shard }}" --shard-idx "${{ matrix.shard }}" --shard-count 4 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/shard.log | awk '/^\[(Visual preflight|3D_RENDER|FACTORY_PROGRESS|VOICE_PROGRESS)\]/{print;fflush()}'; then
+              OK=1; break
+            fi
+            sleep 6
+          done
+          sed -i -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_)[A-Za-z0-9_.-]+/***REDACTED***/g' /tmp/shard.log 2>/dev/null || true
+          if [ "$OK" != "1" ]; then
+            echo "FACTORY_TEST_SHARD_FAILED=${{ matrix.shard }}"
+            exit 1
+          fi
+
+          tar -I "gzip -1" -cf "shard_${{ matrix.shard }}.tar" "shard_out_${{ matrix.shard }}"
+          upload_verified "$BTAG" "shard_${{ matrix.shard }}.tar"
+          echo "FACTORY_TEST_SHARD_PRIVATE_COMPLETE=${{ matrix.shard }}"
+          rm -rf matrix_bundle "shard_out_${{ matrix.shard }}" "shard_${{ matrix.shard }}.tar" /tmp/shard.log
+
+  merge_release:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-iceberg-20270101' && github.event.head_commit.message == 'Run verified private Iceberg episode B' }}
+    needs: [prep_master, render_shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: 'd359bac4b6e2da5567c49a3cde91445fe47f1af6'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-cf-pip-v102
+      - name: Merge and store discovery video privately (no publish)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -e
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "$FACTORY_SOURCE"
+          upload_verified() {
+            local tag="$1" file="$2" name tmp assets
+            name="$(basename "$file")"
+            for r in 1 2 3; do
+              assets="$(gh release view "$tag" -R "$PVT" --json assets --jq '.assets[].name')" || { sleep 4; continue; }
+              if ! printf '%s\n' "$assets" | grep -Fx "$name" >/dev/null; then
+                gh release upload "$tag" "$file" -R "$PVT" || true
+              fi
+              tmp="$(mktemp -d)"
+              if gh release download "$tag" -R "$PVT" -p "$name" -D "$tmp" && cmp -s "$file" "$tmp/$name"; then
+                rm -rf "$tmp"; echo "VERIFIED_PRIVATE_ASSET=$name"; return 0
+              fi
+              rm -rf "$tmp"
+              sleep 4
+            done
+            echo "PRIVATE_ASSET_UNVERIFIED=$name"; return 1
+          }
+          BTAG="${{ needs.prep_master.outputs.bus_tag }}"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+          if [ ! -f /extra_swap_10g ]; then
+            sudo fallocate -l 10G /extra_swap_10g && sudo chmod 600 /extra_swap_10g && sudo mkswap /extra_swap_10g && sudo swapon /extra_swap_10g || true
+          fi
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check requests numpy opencv-python-headless Pillow edge-tts json-repair
+          mkdir -p all_shards
+
+          gh release download "$BTAG" -R "$PVT" -p "prep_bundle.tar" --clobber
+          tar -xf prep_bundle.tar && rm -f prep_bundle.tar
+
+          for k in 0 1 2 3; do
+            gh release download "$BTAG" -R "$PVT" -p "shard_${k}.tar" --clobber
+            tar -xf "shard_${k}.tar" -C all_shards && rm -f "shard_${k}.tar"
+          done
+
+          set -o pipefail
+          python3 -u matrix_v85.py --mode merge --bundle-dir matrix_bundle --shards-root all_shards --shard-count 4 --out-dir output_v72 2>&1 | sed -u -E 's/(AIza|AQ\.|gsk_|sk-or-|ghp_|gho_|github_pat_|hf_|cfut_)[A-Za-z0-9_.-]+/***REDACTED***/g' | tee /tmp/merge.log | awk '/^\[(VOICE_PROGRESS|FACTORY_PROGRESS|Visual preflight|3D_RENDER)\]/{print;fflush()}' || { echo FACTORY_TEST_MERGE_FAILED; exit 1; }
+          cp matrix_bundle/discovery_sources.txt output_v72/DISCOVERY_SOURCES.txt
+          cp matrix_bundle/discovery_checked_script.json output_v72/DISCOVERY_CHECKED_SCRIPT.json
+          cp matrix_bundle/discovery_voice_receipts.json output_v72/DISCOVERY_VOICE_RECEIPTS.json
+          python3 - <<'PY'
+          import glob,json,pathlib,subprocess
+          p=pathlib.Path('output_v72')
+          st=json.load(open("matrix_bundle/prep_state.json"))
+          vid=p/f"Detective_V72_{st['script_data']['slug']}_16x9.mp4"
+          assert vid.is_file()
+          fs=glob.glob("output_v72/*VISUAL_COVERAGE.json");assert len(fs)==1
+          fin=json.load(open(fs[0]))["final"]
+          print("DISCOVERY_MOVING_COVERAGE",json.dumps({k:fin.get(k) for k in ("status","moving_status","moving_percent","native_3d_percent","moving_frames","moving_counts","total_frames")}))
+          counts={}
+          for file in glob.glob("all_shards/**/shard_*.json",recursive=True):
+              for x in json.load(open(file)).get("factory_visual_diagnostics",[]):
+                  if x.get("phase") in range(1,16):
+                      counts[int(x["phase"])]=sum(int(x.get(k,0)) for k in ("rendered","stockcake_rendered","mantissa_rendered","optional_2d_rendered"))
+          missing=[i for i in range(1,16) if not counts.get(i)]
+          info=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration:stream=codec_type,width,height,r_frame_rate","-of","json",str(vid)]))
+          print("DISCOVERY_FINAL_VIDEO",json.dumps(info))
+          print("DISCOVERY_CASE_MOTION",json.dumps({"covered":15-len(missing),"missing":missing,"counts":counts}))
+          d=float(info["format"]["duration"])
+          v=next(x for x in info["streams"] if x["codec_type"]=="video")
+          ok=fin.get("status")=="verified" and fin.get("moving_status")=="verified" and (fin.get("moving_percent") or 0)>=80 and not missing and 600<=d<=840 and v["width"]==1920 and v["height"]==1080 and v["r_frame_rate"]=="30/1" and any(x["codec_type"]=="audio" for x in info["streams"])
+          (p/"HUMAN_FINAL_QA.json").write_text(json.dumps({"pass":ok,"duration":d,"coverage":fin,"missing_moving_cases":missing,"case_motion_counts":counts,"video":vid.name},indent=2))
+          pathlib.Path("/tmp/human_gate").write_text("1" if ok else "0")
+          print("HUMAN_FINAL_QA_PASS",int(ok))
+          PY
+          ZNAME="Detective_V72_Render_${{ github.run_id }}.zip"
+          python3 -c "import os,glob,zipfile; z=zipfile.ZipFile('$ZNAME','w',zipfile.ZIP_STORED); [z.write(p,os.path.basename(p)) for p in sorted(glob.glob('output_v72/*')) if os.path.isfile(p)]; z.close()"
+
+          RTAG_OUT="render-${{ github.run_id }}"
+          git config user.name "DetectiveBot" && git config user.email "bot@unknowndetective.org"
+          sleep 2
+          for r in 1 2 3 4 5 6; do
+            if gh release view "$RTAG_OUT" -R "$PVT" >/dev/null 2>&1 || gh release create "$RTAG_OUT" -R "$PVT" --target "$FACTORY_SOURCE" --title "Matrix Render #${{ github.run_id }}" --notes "Private Iceberg render candidate; see QA report (no publish)"; then
+              break
+            fi
+            sleep $((r*4))
+          done
+          upload_verified "$RTAG_OUT" "$ZNAME"
+
+          gh release view "$RTAG_OUT" -R "$PVT" --json assets --jq '.assets[].name' | grep -Fx "$ZNAME" >/dev/null
+          echo "FACTORY_TEST_FINAL_PRIVATE_RELEASE=$RTAG_OUT"
+          rm -rf output_v72 all_shards matrix_bundle "$ZNAME" /tmp/merge.log
+          test "$(cat /tmp/human_gate)" = 1
