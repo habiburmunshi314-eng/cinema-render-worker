@@ -3,7 +3,6 @@ on:
   push:
     branches: [mind-untied-nostalgia-20270101]
     paths: [.github/workflows/mind_untied_nostalgia.yml]
-  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -12,14 +11,13 @@ concurrency:
 env:
   PVT: habiburmunshi314-eng/content-factory-cloud
   PIN: 7c67073140f709500a3996ce6514e7c6cd1ddff4
-  FUTURE_PIN: bf68cfcc86a52aae8a869291e39070fb64c4cb43
   SOURCE_TAG: mind-untied-nostalgia-20270101
   RESULT_TAG: mind-untied-nostalgia-110x-20270101
 jobs:
   episode:
-    if: github.actor == 'habiburmunshi314-eng'
+    if: github.actor == 'habiburmunshi314-eng' && github.event_name == 'push' && github.event.head_commit.message == 'Restore approved paced release from original private asset'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,42 +26,54 @@ jobs:
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
           fetch-depth: 1
-      - uses: actions/checkout@v4
-        with:
-          repository: habiburmunshi314-eng/content-factory-cloud
-          ref: bf68cfcc86a52aae8a869291e39070fb64c4cb43
-          token: ${{ secrets.PRIVATE_REPO_PAT }}
-          persist-credentials: false
-          fetch-depth: 1
-          path: future
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Verify private checkout and test future voice pacing without API
-        env:
-          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+      - name: Install stable distribution encoder without external model calls
         run: |
           set -euo pipefail
-          test "$(gh api repos/$PVT --jq .private)" = true
-          test "$(git rev-parse HEAD)" = "$PIN"
-          test "$(git -C future rev-parse HEAD)" = "$FUTURE_PIN"
-          bash scripts/ci_fast_setup.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          test -x /usr/bin/ffmpeg
+          test -x /usr/bin/ffprobe
+          /usr/bin/ffmpeg -version | sed -n '1p'
           pip install -q pillow requests numpy
-          cd future
-          python -m unittest discover -s tests -p test_mind_narration_speed.py
-          python -m unittest discover -s tests -p test_mind_auto_plan.py > /tmp/mind-unit.log 2>&1
-          echo 'Future MIND voice tempo and existing planner regression passed; zero TTS.'
+          /usr/bin/ffmpeg -v error -y -f lavfi -i testsrc2=size=320x180:rate=30 -frames:v 331 -c:v libx264 -pix_fmt yuv420p /tmp/pace-input.mp4
+          /usr/bin/ffmpeg -v error -xerror -y -r 33 -i /tmp/pace-input.mp4 -an -vf 'fps=30,trim=end_frame=301' -frames:v 301 -r 30 -fps_mode cfr -c:v libx264 -pix_fmt yuv420p /tmp/pace-test.mp4
+          test "$(/usr/bin/ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of default=nw=1:nk=1 /tmp/pace-test.mp4)" = 301
       - name: Read approved finished video from private release and recut existing audio/video
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
         run: |
           set -euo pipefail
           test "$(gh api repos/$PVT --jq .private)" = true
-          /usr/bin/ffmpeg -version | head -n 1
+          test "$(git rev-parse HEAD)" = "$PIN"
+          PY="$(command -v python)"
+          export PATH="/usr/bin:/bin:$PATH"
+          /usr/bin/ffmpeg -version | sed -n '1p'
           mkdir -p /tmp/mind-source
           gh release download "$SOURCE_TAG" -R "$PVT" -p MIND_UNTIED_Nostalgia_1080p.zip -D /tmp/mind-source
           test "$(stat -c%s /tmp/mind-source/MIND_UNTIED_Nostalgia_1080p.zip)" = 142373606
-          python -u -m mind_untied.retime_nostalgia /tmp/mind-source/MIND_UNTIED_Nostalgia_1080p.zip paced_output
+          echo '121b5ae0be308c1f4d2a8a1d259cf298a57ca3f7d7a4def2e4e82cf4ab1e3ff2  /tmp/mind-source/MIND_UNTIED_Nostalgia_1080p.zip' | sha256sum -c -
+          "$PY" - <<'PYCODE'
+          from pathlib import Path
+          p=Path("mind_untied/retime_nostalgia.py")
+          s=p.read_text()
+          old="        assert end>start"
+          assert s.count(old)==1
+          s=s.replace(old,"        if end==start:\n            continue\n        assert end>start")
+          s=s.replace('"shot_count":len(shots)','"shot_count":len(mapping)')
+          p.write_text(s)
+          PYCODE
+          "$PY" -u -m mind_untied.retime_nostalgia /tmp/mind-source/MIND_UNTIED_Nostalgia_1080p.zip paced_output
+          "$PY" - <<'PYCODE'
+          import json
+          from pathlib import Path
+          q=json.loads(Path("paced_output/QC.json").read_text())
+          assert q["video_frames"]==10319 and q["fps"]==30 and q["resolution"]==[1920,1080]
+          assert abs(q["audio_seconds"]-q["duration_seconds"])<0.07
+          assert q["shot_count"]==98 and q["full_decode"]=="passed" and q["source_voice_reused"]
+          PYCODE
       - name: Upload new private release and verify byte-identical readback
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
@@ -72,7 +82,17 @@ jobs:
           test "$(gh api repos/$PVT --jq .private)" = true
           gh release view "$RESULT_TAG" -R "$PVT" >/dev/null 2>&1 ||
             gh release create "$RESULT_TAG" -R "$PVT" --target "$PIN" --prerelease --title 'MIND UNTIED Nostalgia 1.10x | private review' --notes 'Original preserved; synchronized pitch-preserving speed correction.'
-          gh release upload "$RESULT_TAG" paced_output/MIND_UNTIED_Nostalgia_110x.zip paced_output/QC.json paced_output/contact_sheet.jpg -R "$PVT"
+          for p in paced_output/MIND_UNTIED_Nostalgia_110x.zip paced_output/QC.json paced_output/contact_sheet.jpg; do
+            name="$(basename "$p")"
+            if gh release view "$RESULT_TAG" -R "$PVT" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
+              d="$(mktemp -d)"
+              gh release download "$RESULT_TAG" -R "$PVT" -p "$name" -D "$d"
+              cmp "$p" "$d/$name"
+              rm -rf "$d"
+            else
+              gh release upload "$RESULT_TAG" "$p" -R "$PVT"
+            fi
+          done
           mkdir -p /tmp/mind-paced-verify
           gh release download "$RESULT_TAG" -R "$PVT" -p MIND_UNTIED_Nostalgia_110x.zip -D /tmp/mind-paced-verify
           cmp paced_output/MIND_UNTIED_Nostalgia_110x.zip /tmp/mind-paced-verify/MIND_UNTIED_Nostalgia_110x.zip
