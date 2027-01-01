@@ -10,10 +10,17 @@ concurrency:
   cancel-in-progress: false
 jobs:
   inspect:
-    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-motion-budget-20270101' && github.event.head_commit.message == 'Inspect saved gap frames without rerender' }}
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-motion-budget-20270101' && github.event.head_commit.message == 'Inspect saved gap frames with verified decoder' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: '4058505d4c7dadef84bee75dc91e67310791ec19'
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          fetch-depth: 1
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -29,6 +36,8 @@ jobs:
           D="$(mktemp -d)"
           trap 'rm -rf "$D"' EXIT
           export D
+          bash scripts/ci_fast_setup.sh
+          command -v ffmpeg >/dev/null
           pip -q install numpy Pillow
           gh release download tmp-matrix-53105388013 -R "$PVT" -p prep_bundle.tar -D "$D" >/dev/null
           for k in 0 1 2 3; do
