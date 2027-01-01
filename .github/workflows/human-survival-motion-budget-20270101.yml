@@ -1,0 +1,86 @@
+name: Private saved-motion repair budget
+on:
+  push:
+    branches: ["human-survival-motion-budget-20270101"]
+    paths: [".github/workflows/human-survival-motion-budget-20270101.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: human-survival-motion-budget-20270101
+  cancel-in-progress: false
+jobs:
+  budget:
+    if: ${{ github.actor == 'habiburmunshi314-eng' && github.repository == 'habiburmunshi314-eng/cinema-render-worker' && github.ref == 'refs/heads/human-survival-motion-budget-20270101' && github.event.head_commit.message == 'Map saved private motion repair intervals' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read private saved ledgers; calculate replacement budget
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          PVT="habiburmunshi314-eng/content-factory-cloud"
+          BR="human-survival-motion-budget-20270101"
+          test "$(gh api repos/$PVT --jq .private)" = true
+          test "$(gh api repos/$PVT/git/ref/heads/$BR --jq .object.sha)" = "4058505d4c7dadef84bee75dc91e67310791ec19"
+          D="$(mktemp -d)"
+          trap 'rm -rf "$D"' EXIT
+          export D
+          for k in 0 1 2 3; do
+            gh release download tmp-matrix-53105388013 -R "$PVT" -p "shard_${k}.tar" -D "$D" >/dev/null
+          done
+          python3 - <<'PY'
+          import collections,json,math,os,pathlib,tarfile
+          d=pathlib.Path(os.environ["D"]); result={"scope":"planned director shots, not actual per-segment receipts; visual verification required before replacement","run":53105388013,"shards":[],"candidates":[]}
+          total=credited=0
+          for k in range(4):
+            with tarfile.open(d/f"shard_{k}.tar") as t:
+              row=[a for a in t.getmembers() if a.isfile() and pathlib.PurePosixPath(a.name).name==f"shard_{k}.json"]
+              assert len(row)==1 and row[0].size<100000000
+              m=json.load(t.extractfile(row[0]))
+            cov=m["factory_actual_visual_coverage"]; assert cov["status"]==cov["moving_status"]=="verified"
+            frames=cov["total_frames"]; moving=cov["moving_frames"]; assert type(frames) is int and type(moving) is int
+            total+=frames;credited+=moving
+            wins=m["wins"];ev=m["bgm_events"];assert len(wins)==len(ev)
+            events={int(w[0]): (w,e) for w,e in zip(wins,ev)}
+            stat={"shard":k,"total":frames,"credited":moving,"ledger_candidates":0,"candidate_frames":0,"with_shots":0,"source_counts":{}}
+            src=collections.Counter()
+            for diag in m.get("factory_visual_diagnostics",[]):
+              phase=int(diag["phase"]); win,event=events[phase]
+              shots=diag.get("director_shots") or []
+              if not shots:continue
+              stat["with_shots"]+=1;voice=float(event["voice_start_sec"]); n=int(diag["total_frames"])
+              assert shots[0]["start_frame"]==0 and shots[-1]["end_frame"]==n
+              protected=int((diag.get("pre_render") or {}).get("protected_frames") or 0)
+              at=0;cta_start=int(diag.get("example_cta_start_frame",0));cta_end=cta_start+int(diag.get("example_cta_frames",0))
+              for shot in shots:
+                a,b=map(int,(shot["start_frame"],shot["end_frame"]));assert a==at and b>a;at=b
+                source=shot.get("source","")
+                src[source]+=b-a
+                if shot.get("camera")=="source_motion" or not shot.get("spoken") or "generated" in source or not source:continue
+                # Avoid reserved FX, CTA and edit boundaries. The exact existing video still needs sample verification.
+                x,y=max(a+6,protected),min(b-6,n-protected)
+                if x<cta_end and y>cta_start:continue
+                if y-x<30:continue
+                item={"shard":k,"phase":phase,"source":source,"start_frame_in_voice":x,"end_frame_in_voice":y,
+                      "approx_global_start_frame":round(voice*30)+x,"approx_global_end_frame":round(voice*30)+y,
+                      "spoken":shot["spoken"],"subject":shot.get("subject",""),"frames":y-x}
+                result["candidates"].append(item);stat["candidate_frames"]+=y-x;stat["ledger_candidates"]+=1
+            stat["source_counts"]=dict(src);result["shards"].append(stat)
+          assert total==21738 and credited==13166
+          result.update(total_frames=total,credited_frames=credited,minimum_needed=math.ceil(.8*total)-credited,target_needed=math.ceil(.85*total)-credited)
+          result["candidates"].sort(key=lambda x:(-x["frames"],x["shard"],x["phase"]))
+          path=d/"budget.json";path.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+          print("MOTION_BUDGET_SUMMARY",json.dumps({"needed_80":result["minimum_needed"],"needed_85":result["target_needed"],"candidate_frames":sum(x["frames"] for x in result["candidates"]),"candidate_count":len(result["candidates"]),"shards":[{k:v for k,v in a.items() if k!="source_counts"} for a in result["shards"]]}))
+          PY
+          # Private branch only, never public code or artifacts; no raw transcript printed.
+          python3 - <<'PY'
+          import base64,os,json,pathlib
+          d=pathlib.Path(os.environ["D"]); body={"message":"[skip ci] Preserve private motion repair budget","branch":"human-survival-motion-budget-20270101","content":base64.b64encode((d/"budget.json").read_bytes()).decode()}
+          (d/"request.json").write_text(json.dumps(body))
+          PY
+          FILE="diagnostics/human-survival-20270101/motion-repair-budget.json"
+          gh api -X PUT "repos/$PVT/contents/$FILE" --input "$D/request.json" --jq '.commit.sha' > "$D/commit.txt"
+          gh api "repos/$PVT/contents/$FILE?ref=$BR" --jq .content | base64 -d > "$D/readback.json"
+          cmp "$D/budget.json" "$D/readback.json"
+          echo "VERIFIED_PRIVATE_BUDGET_COMMIT=$(cat "$D/commit.txt") NEW_TTS=0 NEW_RENDER=0"
