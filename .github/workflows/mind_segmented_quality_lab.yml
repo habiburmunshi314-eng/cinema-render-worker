@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 env:
   PVT: habiburmunshi314-eng/content-factory-cloud
-  PIN: a3a5138af829b5738c4fce3d6be0d2421da3a75e
+  PIN: 76c6e6ad4c58a2f21cf088f236649eef3f0e2526
   ORIGINAL_PIN: bf68cfcc86a52aae8a869291e39070fb64c4cb43
   CHECKPOINT: mind-auto-53305044787
   TOPIC: Why Your Brain Replays Embarrassing Moments | The Psychology of Overthinking (Hindi)
@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: a3a5138af829b5738c4fce3d6be0d2421da3a75e
+          ref: 76c6e6ad4c58a2f21cf088f236649eef3f0e2526
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -103,7 +103,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: a3a5138af829b5738c4fce3d6be0d2421da3a75e
+          ref: 76c6e6ad4c58a2f21cf088f236649eef3f0e2526
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -129,7 +129,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -euo pipefail
-          python -u -m mind_untied.segmented_topic_entry --topic "$TOPIC" --research-file /tmp/mind-evidence.json --output mind_output/plan.json
+          python -u -m mind_untied.segmented_topic_entry --topic "$TOPIC" --research-file /tmp/mind-evidence.json --output mind_output/plan.json --recover-invalid-run-53327477432
           python -m mind_untied.pilot --plan mind_output/plan.json > /tmp/validate.log 2>&1
           bash scripts/mind_private_checkpoint.sh put segmented-approval json mind_output/segmented_approval.json
           bash scripts/mind_private_checkpoint.sh put plan json mind_output/plan.json
@@ -143,7 +143,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: a3a5138af829b5738c4fce3d6be0d2421da3a75e
+          ref: 76c6e6ad4c58a2f21cf088f236649eef3f0e2526
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
       - uses: actions/setup-python@v5
