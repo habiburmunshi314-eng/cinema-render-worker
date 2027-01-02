@@ -1,0 +1,123 @@
+name: MIND UNTIED — isolated plan recovery
+on:
+  push:
+    branches: [mind-untied-overthinking-plan-diagnostic-20270102]
+    paths: [.github/workflows/mind_overthinking_plan_diagnostic.yml]
+permissions:
+  contents: read
+concurrency:
+  group: mind-untied-automatic
+  cancel-in-progress: false
+env:
+  PVT: habiburmunshi314-eng/content-factory-cloud
+  PIN: bf68cfcc86a52aae8a869291e39070fb64c4cb43
+  CHECKPOINT: mind-auto-53305044787
+  PYTHONUNBUFFERED: '1'
+  TOPIC: Why Your Brain Replays Embarrassing Moments | The Psychology of Overthinking (Hindi)
+jobs:
+  plan_only:
+    if: github.actor == 'habiburmunshi314-eng'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: habiburmunshi314-eng/content-factory-cloud
+          ref: bf68cfcc86a52aae8a869291e39070fb64c4cb43
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify original checkpoint and private evidence; no voice calls
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$PVT" --jq .private)" = true
+          test "$(git rev-parse HEAD)" = "$PIN"
+          test "$(gh release view "$CHECKPOINT" -R "$PVT" --json targetCommitish --jq .targetCommitish)" = "$PIN"
+          mkdir -p mind_output
+          gh api "repos/$PVT/contents/mind_untied/requests/overthinking_evidence_20270102.json?ref=2eb242043cb36cc2c1193f18f0070c5e573022c0" --jq .content | base64 -d > /tmp/mind-evidence.json
+          test "$(git hash-object /tmp/mind-evidence.json)" = "101a17eec2ece2ae0944aea7f4e9ac11b8fc514d"
+          echo 'Private evidence and original checkpoint target verified.'
+          bash scripts/ci_fast_setup.sh
+          pip install -q --disable-pip-version-check -r requirements.txt onnxruntime
+          python -m unittest discover -s tests -p test_mind_auto_plan.py
+      - name: Diagnose exact planning boundary and safely preserve a valid plan
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
+          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          set +e
+          bash scripts/mind_private_checkpoint.sh get plan json mind_output/plan.json
+          rc=$?
+          set -e
+          echo "Existing immutable plan lookup: $rc"
+          if [ "$rc" = 0 ]; then
+            python -m mind_untied.pilot --plan mind_output/plan.json >/tmp/validate.log 2>&1
+            echo 'Existing private plan validated; no new text/voice call.'
+            exit 0
+          elif [ "$rc" != 1 ]; then exit 1; fi
+          set +e
+          bash scripts/mind_private_checkpoint.sh get candidate json mind_output/candidate.json
+          cc=$?
+          set -e
+          echo "Existing private candidate lookup: $cc"
+          [ "$cc" = 1 ] || [ "$cc" = 0 ] || exit 1
+          python -u - <<'PY'
+          import json,os,re,subprocess,sys
+          from pathlib import Path
+          from mind_untied import auto_plan as p
+          import requests
+          evidence=list(p.source_pack(json.load(open('/tmp/mind-evidence.json'))).values())
+          print('Research source count:',len(evidence),flush=True)
+          candidate=Path('mind_output/candidate.json')
+          def fail(stage,e):
+              # Never print source text, model output, key, URL with key, or raw exceptions.
+              m=str(e)
+              safe=[r'No authorized Factory text key',r'Text planning failed; no narration generated \((?:\d{3}|invalid response|None)\)',r'Invalid title',r'Expected 6–9 chapters',r'Script length outside planned 6–7 minute range; no padding/truncation',r'Missing or ambiguous exact cue anchor',r'Cue ordering/coverage too sparse or dense',r'Expected 4–12 distinct spoken visual cues per chapter',r'Unapproved story beat',r'Repeated formula or rehook',r'Unknown/counterfeit research reference',r'Claim evidence must be an actual excerpt from retrieved source',r'At least two independent sources required',r'Editorial review missing',r'Concrete examples missing',r'Invalid review chapter',r'Invalid literal visual term',r'Generic visual subject is insufficient',r'Unapproved fallback motif',r'Spoken narration must be Hindi \(Devanagari for ASR\)']
+              match=next((x for x in safe if re.fullmatch(x,m)),None)
+              print('PLAN_DIAGNOSTIC',stage,type(e).__name__,m if match else 'redacted validation or execution detail',flush=True)
+              sys.exit(1)
+          if not candidate.exists():
+              from engine_v72.llm_and_reddit import load_all_keys
+              keys=list(dict.fromkeys(load_all_keys().get('GEMINI_KEYS_POOL') or []))
+              print('Configured Gemini key count:',len(keys),flush=True)
+              if not keys:fail('key-check',p.PlanError('No authorized Factory text key'))
+              prefs=('gemini-2.5-flash','gemini-3-flash-preview','gemini-2.5-flash-lite')
+              available=set()
+              for key in keys[:2]:
+                  try:
+                      resp=requests.get('https://generativelanguage.googleapis.com/v1beta/models',headers={'x-goog-api-key':key},timeout=15)
+                      print('Model metadata HTTP:',resp.status_code,flush=True)
+                      if resp.status_code==200:
+                          for m in resp.json().get('models',[]):
+                              n=m.get('name','').removeprefix('models/')
+                              if n in prefs and 'generateContent' in m.get('supportedGenerationMethods',[]):available.add(n)
+                          if available:break
+                  except requests.RequestException as e:print('Model metadata request failed:',type(e).__name__,flush=True)
+              model=next((m for m in prefs if m in available),None)
+              if not model:
+                  print('PLAN_DIAGNOSTIC no verified supported text model available',flush=True);sys.exit(1)
+              os.environ['MIND_TEXT_MODEL']=model
+              print('Verified allowed text model:',model,flush=True)
+              try:
+                  data=p.generate_provider(p.prompt_for(os.environ['TOPIC'],'topic',evidence,None))
+                  candidate.write_text(json.dumps(data,ensure_ascii=False),encoding='utf-8')
+                  subprocess.run(['bash','scripts/mind_private_checkpoint.sh','put','candidate','json',str(candidate)],check=True)
+                  print('Private candidate backed up, no voice generated.',flush=True)
+              except Exception as e:fail('provider-or-candidate-checkpoint',e)
+          else:print('Reusing existing private candidate; no new planning call.',flush=True)
+          try:
+              plan=p.compile_plan(json.loads(candidate.read_text()),topic=os.environ['TOPIC'],mode='topic',evidence=evidence)
+              p.enrich_art(plan)
+              out=Path('mind_output/plan.json');out.write_text(json.dumps(plan,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+          except Exception as e:fail('plan-validation',e)
+          print('Plan schema validated. Chapters:',len(plan['chapters']),flush=True)
+          PY
+          python -m mind_untied.pilot --plan mind_output/plan.json >/tmp/validate.log 2>&1
+          bash scripts/mind_private_checkpoint.sh put plan json mind_output/plan.json
+          echo 'Private plan validated and byte-readback verified. No voice or video generated.'
