@@ -47,8 +47,7 @@ jobs:
       - name: Diagnose exact planning boundary and safely preserve a valid plan
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_PAT }}
-          GEMINI_KEYS_POOL: ${{ secrets.GEMINI_KEYS_POOL }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           set -euo pipefail
           set +e
@@ -84,32 +83,37 @@ jobs:
               sys.exit(1)
           if not candidate.exists():
               from engine_v72.llm_and_reddit import load_all_keys
-              keys=list(dict.fromkeys(load_all_keys().get('GEMINI_KEYS_POOL') or []))
-              print('Configured Gemini key count:',len(keys),flush=True)
-              if not keys:fail('key-check',p.PlanError('No authorized Factory text key'))
-              prefs=('gemini-2.5-flash','gemini-3-flash-preview','gemini-2.5-flash-lite')
-              available=set()
-              for key in keys[:2]:
-                  try:
-                      resp=requests.get('https://generativelanguage.googleapis.com/v1beta/models',headers={'x-goog-api-key':key},timeout=15)
-                      print('Model metadata HTTP:',resp.status_code,flush=True)
-                      if resp.status_code==200:
-                          for m in resp.json().get('models',[]):
-                              n=m.get('name','').removeprefix('models/')
-                              if n in prefs and 'generateContent' in m.get('supportedGenerationMethods',[]):available.add(n)
-                          if available:break
-                  except requests.RequestException as e:print('Model metadata request failed:',type(e).__name__,flush=True)
-              model=next((m for m in prefs if m in available),None)
-              if not model:
-                  print('PLAN_DIAGNOSTIC no verified supported text model available',flush=True);sys.exit(1)
-              os.environ['MIND_TEXT_MODEL']=model
-              print('Verified allowed text model:',model,flush=True)
+              key=load_all_keys().get('OPENROUTER_API_KEY')
+              if not key:
+                  print('PLAN_DIAGNOSTIC existing free fallback key is not configured',flush=True);sys.exit(1)
+              prefs=('meta-llama/llama-3.3-70b-instruct:free','google/gemma-3-27b-it:free')
               try:
-                  data=p.generate_provider(p.prompt_for(os.environ['TOPIC'],'topic',evidence,None))
+                  meta=requests.get('https://openrouter.ai/api/v1/models',headers={'Authorization':'Bearer '+key},timeout=20)
+                  print('Free model catalog HTTP:',meta.status_code,flush=True)
+                  meta.raise_for_status()
+                  def eligible(m):
+                      pricing=m.get('pricing') or {}
+                      cap=m.get('top_provider') or {}
+                      return m.get('id') in prefs and all(k in pricing and float(pricing[k])==0 for k in ('prompt','completion')) and all(float(v or 0)==0 for v in pricing.values()) and int(m.get('context_length') or 0)>=16384 and (cap.get('max_completion_tokens') is None or int(cap['max_completion_tokens'])>=10000)
+                  models={m['id']:m for m in meta.json().get('data',[]) if eligible(m)}
+                  model=next((m for m in prefs if m in models),None)
+                  if not model:
+                      print('PLAN_DIAGNOSTIC no configured zero-price eligible model',flush=True);sys.exit(1)
+                  print('Verified zero-price fallback:',model,flush=True)
+                  payload={'model':model,'messages':[{'role':'user','content':p.prompt_for(os.environ['TOPIC'],'topic',evidence,None)}],'temperature':0.4,'max_tokens':10000,'provider':{'max_price':{'prompt':0,'completion':0},'allow_fallbacks':False}}
+                  if 'response_format' in (models[model].get('supported_parameters') or []):payload['response_format']={'type':'json_object'}
+                  resp=requests.post('https://openrouter.ai/api/v1/chat/completions',headers={'Authorization':'Bearer '+key},json=payload,timeout=240)
+                  print('Fallback generation HTTP:',resp.status_code,flush=True)
+                  resp.raise_for_status()
+                  result=resp.json()['choices'][0]
+                  if result.get('finish_reason')=='length':raise ValueError('Incomplete planning response')
+                  raw=result['message']['content'].strip()
+                  raw=re.sub(r'^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$','',raw)
+                  data=json.loads(raw)
                   candidate.write_text(json.dumps(data,ensure_ascii=False),encoding='utf-8')
                   subprocess.run(['bash','scripts/mind_private_checkpoint.sh','put','candidate','json',str(candidate)],check=True)
                   print('Private candidate backed up, no voice generated.',flush=True)
-              except Exception as e:fail('provider-or-candidate-checkpoint',e)
+              except Exception as e:fail('free-provider-or-candidate-checkpoint',e)
           else:print('Reusing existing private candidate; no new planning call.',flush=True)
           try:
               plan=p.compile_plan(json.loads(candidate.read_text()),topic=os.environ['TOPIC'],mode='topic',evidence=evidence)
