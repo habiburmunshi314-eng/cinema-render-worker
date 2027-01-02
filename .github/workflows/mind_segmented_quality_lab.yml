@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 env:
   PVT: habiburmunshi314-eng/content-factory-cloud
-  PIN: 39e423d3dcf3adbbdcbf5fed1d79e1095241bc0d
+  PIN: a3a5138af829b5738c4fce3d6be0d2421da3a75e
   ORIGINAL_PIN: bf68cfcc86a52aae8a869291e39070fb64c4cb43
   CHECKPOINT: mind-auto-53305044787
   TOPIC: Why Your Brain Replays Embarrassing Moments | The Psychology of Overthinking (Hindi)
@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 39e423d3dcf3adbbdcbf5fed1d79e1095241bc0d
+          ref: a3a5138af829b5738c4fce3d6be0d2421da3a75e
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -88,6 +88,7 @@ jobs:
           python -m unittest discover -s tests -p test_mind_chunked_plan.py
           python -m unittest discover -s tests -p test_mind_story_variety.py
           python -m unittest discover -s tests -p test_segmented_provider.py
+          python -m unittest discover -s tests -p test_mind_provider_pool.py
           python -m unittest discover -s tests -p test_segmented_entry.py
           python -m unittest discover -s tests -p test_segmented_voice_entry.py
           python -m unittest discover -s tests -p test_segmented_voice_runner.py
@@ -102,7 +103,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 39e423d3dcf3adbbdcbf5fed1d79e1095241bc0d
+          ref: a3a5138af829b5738c4fce3d6be0d2421da3a75e
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -142,7 +143,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 39e423d3dcf3adbbdcbf5fed1d79e1095241bc0d
+          ref: a3a5138af829b5738c4fce3d6be0d2421da3a75e
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
       - uses: actions/setup-python@v5
