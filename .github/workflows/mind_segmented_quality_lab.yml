@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 env:
   PVT: habiburmunshi314-eng/content-factory-cloud
-  PIN: 06c1a7d1cf13bf98f538374891e4c6cd6ff56548
+  PIN: 39e423d3dcf3adbbdcbf5fed1d79e1095241bc0d
   ORIGINAL_PIN: bf68cfcc86a52aae8a869291e39070fb64c4cb43
   CHECKPOINT: mind-auto-53305044787
   TOPIC: Why Your Brain Replays Embarrassing Moments | The Psychology of Overthinking (Hindi)
@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 06c1a7d1cf13bf98f538374891e4c6cd6ff56548
+          ref: 39e423d3dcf3adbbdcbf5fed1d79e1095241bc0d
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -86,6 +86,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$PIN"
           python -m unittest discover -s tests -p test_mind_chunked_plan.py
+          python -m unittest discover -s tests -p test_mind_story_variety.py
           python -m unittest discover -s tests -p test_segmented_provider.py
           python -m unittest discover -s tests -p test_segmented_entry.py
           python -m unittest discover -s tests -p test_segmented_voice_entry.py
@@ -101,7 +102,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 06c1a7d1cf13bf98f538374891e4c6cd6ff56548
+          ref: 39e423d3dcf3adbbdcbf5fed1d79e1095241bc0d
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -141,7 +142,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: habiburmunshi314-eng/content-factory-cloud
-          ref: 06c1a7d1cf13bf98f538374891e4c6cd6ff56548
+          ref: 39e423d3dcf3adbbdcbf5fed1d79e1095241bc0d
           token: ${{ secrets.PRIVATE_REPO_PAT }}
           persist-credentials: false
       - uses: actions/setup-python@v5
